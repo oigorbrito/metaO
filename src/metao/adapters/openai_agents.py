@@ -22,6 +22,7 @@ from metao.core import (
     ExecutionRequest,
     ExecutionResult,
     ExecutionStatus,
+    ExecutionUsage,
     HealthReport,
     HealthStatus,
     OrchestratorDescriptor,
@@ -195,6 +196,13 @@ class OpenAIAgentsOrchestratorAdapter:
                 self.descriptor.orchestrator_id,
                 ExecutionStatus.SUCCEEDED,
                 output=output,
+                usage=ExecutionUsage.from_total_tokens(
+                    getattr(
+                        getattr(getattr(run_result, "context_wrapper", None), "usage", None),
+                        "total_tokens",
+                        None,
+                    )
+                ),
             )
         except Exception as exc:
             created_at_epoch = float(request.context.get("created_at_epoch", 0.0))

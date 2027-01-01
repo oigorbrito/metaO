@@ -27,6 +27,7 @@ from .operator import MissionApprovalError, MissionCancellationError, MissionOpe
 from .sqlite_event_ledger import EventLedgerCorrupt, SQLiteEventLedger
 from .sqlite_execution_handle import ExecutionHandleCorrupt, SQLiteExecutionHandleStore
 from .sqlite_store import SQLiteMissionStore
+from .verification import VerificationSpec
 
 
 DEFAULT_DB = ".metao/metao.db"
@@ -54,6 +55,30 @@ def _string_set(data: Mapping[str, Any], key: str) -> frozenset[str]:
     if not isinstance(value, list) or any(not isinstance(item, str) or not item for item in value):
         raise CLIInputError(f"{key} must be a list of non-empty strings")
     return frozenset(value)
+
+
+def _load_verification(root: Mapping[str, Any], *, required: bool) -> VerificationSpec | None:
+    value = root.get("verification")
+    if value is None:
+        if required:
+            raise CLIInputError(
+                "verification is required: declare the command that checks the result, "
+                'for example {"verification": {"command": ["{python}", "-m", "pytest", "-q"]}}'
+            )
+        return None
+    data = _as_object(value, "verification")
+    command = data.get("command")
+    timeout_s = data.get("timeout_s", 300.0)
+    cwd = data.get("cwd", ".")
+    if not isinstance(command, list) or not isinstance(cwd, str):
+        raise CLIInputError("verification requires a command list and an optional cwd string")
+    if isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)):
+        raise CLIInputError("verification timeout_s must be numeric")
+    try:
+        # Absolute, so that a later resume from another folder runs the same check.
+        return VerificationSpec(tuple(command), float(timeout_s), str(Path(cwd).resolve()))
+    except ValueError as exc:
+        raise CLIInputError(str(exc)) from exc
 
 
 def _load_run_spec(path: str | Path) -> dict[str, Any]:
@@ -152,6 +177,9 @@ def _load_run_spec(path: str | Path) -> dict[str, Any]:
         "execution_id_prefix": prefix,
         "now_epoch": now_epoch,
         "max_attempts": max_attempts,
+        "verification": _load_verification(
+            root, required=allowed and bool(acceptance_context.required_obligations)
+        ),
     }
 
 
@@ -274,6 +302,10 @@ def _record_view(record: MissionRecord, *, detailed: bool) -> dict[str, Any]:
                 "status": execution.status.value,
                 "output": dict(execution.output),
                 "error": execution.error,
+                "usage": None if execution.usage is None else {
+                    "tokens": execution.usage.tokens,
+                    "money": execution.usage.money,
+                },
             },
             "approval_request": None if request is None else {
                 "approval_id": request.approval_id,

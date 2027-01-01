@@ -25,6 +25,7 @@ from metao.core import (
     ExecutionRequest,
     ExecutionResult,
     ExecutionStatus,
+    ExecutionUsage,
     HealthReport,
     HealthStatus,
     OrchestratorDescriptor,
@@ -125,6 +126,13 @@ def normalize_evidence(
         passed=True,
         created_at_epoch=float(context.get("created_at_epoch", 0.0)),
         expires_at_epoch=context.get("expires_at_epoch"),
+    )
+
+
+def _usage(response: Mapping[str, Any]) -> ExecutionUsage | None:
+    usage = response.get("usage")
+    return ExecutionUsage.from_total_tokens(
+        usage.get("total_tokens") if isinstance(usage, Mapping) else None
     )
 
 
@@ -250,6 +258,7 @@ class DeepSeekHttpOrchestratorAdapter:
                     self.descriptor.orchestrator_id,
                     ExecutionStatus.FAILED,
                     output={"response": dict(response_map)},
+                    usage=_usage(response_map),
                     error="DeepSeek inference system reported insufficient resources",
                     capacity_observation=CapacityObservation(
                         CapacityStatus.PROVIDER_UNAVAILABLE
@@ -261,6 +270,7 @@ class DeepSeekHttpOrchestratorAdapter:
                     self.descriptor.orchestrator_id,
                     ExecutionStatus.FAILED,
                     output={"response": dict(response_map)},
+                    usage=_usage(response_map),
                     error=f"unsupported DeepSeek finish reason: {finish_reason or '<empty>'}",
                 )
 
@@ -273,6 +283,7 @@ class DeepSeekHttpOrchestratorAdapter:
                     "finish_reason": finish_reason,
                     "response": dict(response_map),
                 },
+                usage=_usage(response_map),
             )
         except DeepSeekHttpError as exc:
             created_at_epoch = float(request.context.get("created_at_epoch", 0.0))

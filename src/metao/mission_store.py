@@ -15,6 +15,7 @@ from .acceptance import AcceptanceContext
 from .control_plane import MissionOutcome, MissionStatus
 from .core import Mission
 from .governance import AcceptanceBudget, ApprovalRecord, ApprovalRequest, PolicyDecision
+from .verification import VerificationSpec
 
 
 class MissionAlreadyExists(RuntimeError):
@@ -35,6 +36,7 @@ class MissionRunContext:
     acceptance_context: AcceptanceContext
     execution_id_prefix: str
     max_attempts: int = 2
+    verification: VerificationSpec | None = None
 
     def __post_init__(self) -> None:
         if not self.execution_id_prefix:

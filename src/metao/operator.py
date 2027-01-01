@@ -48,6 +48,7 @@ from metao.mission_store import (
     MissionStorePort,
 )
 from metao.strategy import OrchestratorPoolState, select_orchestrator
+from metao.verification import CommandVerifier, VerificationSpec
 
 
 def run(port: DurableExecutionPort, spec: DurableExecutionSpec) -> str:
@@ -316,10 +317,12 @@ class MissionOperator:
             execution_status=execution.status,
         )
 
-    def _execution_kwargs(self, mission_id: str) -> dict[str, object]:
-        if self._execution_handles is None:
-            return {}
+    def _execution_kwargs(self, context: MissionRunContext, mission_id: str) -> dict[str, object]:
+        """Settings every execution path shares, so run and resume cannot diverge."""
+
         return {
+            "selection_policy": self._selection_policy,
+            "verifier": None if context.verification is None else CommandVerifier(context.verification),
             "cancellation_requested": lambda: self._cancel_requested(mission_id),
             "on_attempt_started": self._attempt_started,
             "on_attempt_finished": self._attempt_finished,
@@ -336,6 +339,7 @@ class MissionOperator:
         execution_id_prefix: str | None = None,
         now_epoch: float = 0.0,
         max_attempts: int = 2,
+        verification: VerificationSpec | None = None,
     ) -> MissionOutcome:
         """Execute and atomically register one canonical mission outcome."""
         if self._store.contains(mission.mission_id):
@@ -349,7 +353,7 @@ class MissionOperator:
                 raise MissionAlreadyExists(mission.mission_id)
 
         prefix = execution_id_prefix or f"{mission.mission_id}-exec"
-        run_context = MissionRunContext(policy, budget, acceptance_context, prefix, max_attempts)
+        run_context = MissionRunContext(policy, budget, acceptance_context, prefix, max_attempts, verification)
         pools, normalizers = self._routing_inputs()
         outcome = execute_mission(
             mission=mission,
@@ -362,8 +366,7 @@ class MissionOperator:
             execution_id_prefix=prefix,
             now_epoch=now_epoch,
             max_attempts=max_attempts,
-            selection_policy=self._selection_policy,
-            **self._execution_kwargs(mission.mission_id),
+            **self._execution_kwargs(run_context, mission.mission_id),
         )
         outcome = self._promote_replan_escalation(mission, outcome)
 
@@ -475,8 +478,7 @@ class MissionOperator:
             execution_id=f"{context.execution_id_prefix}-{next_attempt}",
             now_epoch=now_epoch,
             attempt_number=next_attempt,
-            selection_policy=self._selection_policy,
-            **self._execution_kwargs(current.mission_id),
+            **self._execution_kwargs(context, current.mission_id),
         )
         assert continued.state is not None
 
@@ -548,7 +550,7 @@ class MissionOperator:
             execution_id_prefix=context.execution_id_prefix,
             now_epoch=now_epoch,
             max_attempts=context.max_attempts,
-            **self._execution_kwargs(mission_id),
+            **self._execution_kwargs(context, mission_id),
         )
         assert outcome.state is not None
         combined_state = MissionState(

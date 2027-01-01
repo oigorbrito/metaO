@@ -10,6 +10,7 @@ from __future__ import annotations
 
 
 
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 
 
@@ -19,10 +20,13 @@ from enum import StrEnum
 from math import isfinite
 
 
-from time import time
+from threading import TIMEOUT_MAX, Timer
 
 
-from typing import Callable, Mapping
+from time import monotonic, time
+
+
+from typing import Callable, Iterator, Mapping
 
 
 
@@ -31,7 +35,15 @@ from typing import Callable, Mapping
 from .acceptance import AcceptanceContext, AcceptanceDecision, AcceptanceResult, evaluate_acceptance
 
 
-from .core import ExecutionRequest, ExecutionResult, ExecutionStatus, Mission, ExecutorRegistry
+from .core import (
+    ExecutionRequest,
+    ExecutionResult,
+    ExecutionStatus,
+    ExecutionUsage,
+    ExecutorContract,
+    ExecutorRegistry,
+    Mission,
+)
 
 
 from .governance import AcceptanceBudget, PolicyDecision, PolicyEffect
@@ -59,6 +71,7 @@ from .replan import (
 
 
 from .strategy import SelectionContext, SelectionPolicy, executorPoolState, select_orchestrator, select_with_policy
+from .verification import MissionVerifier
 
 
 select_executor = select_orchestrator
@@ -638,6 +651,34 @@ def _copy_external_execution_context(
     return copied
 
 
+@contextmanager
+def _wall_time_deadline(
+    executor: ExecutorContract,
+    execution_id: str,
+    budget: AcceptanceBudget,
+) -> Iterator[None]:
+    """Ask the executor to cancel once the mission's wall time runs out.
+
+    Cancellation is cooperative: a runtime that ignores it still returns late,
+    and the overrun is then charged and blocks the mission.
+    """
+
+    def cancel() -> None:
+        try:
+            executor.cancel(execution_id)
+        except Exception:
+            pass
+
+    remaining = budget.wall_time_limit_s - budget.wall_time_used_s
+    timer = Timer(min(remaining, TIMEOUT_MAX), cancel)
+    timer.daemon = True
+    timer.start()
+    try:
+        yield
+    finally:
+        timer.cancel()
+
+
 def execute_mission_once(
 
 
@@ -691,6 +732,7 @@ def execute_mission_once(
 
 
     selection_policy: SelectionPolicy | None = None,
+    verifier: MissionVerifier | None = None,
 
 
 ) -> MissionOutcome:
@@ -833,6 +875,17 @@ def execute_mission_once(
     eligible = _eligible_pools(mission, pools)
 
 
+    affordable = tuple(pool for pool in eligible if pool.cost <= budget.remaining_money())
+    if eligible and not affordable:
+        state = _state(
+            mission.mission_id,
+            MissionStatus.BLOCKED,
+            history=base_history + (MissionStatus.BLOCKED,),
+        )
+        return MissionOutcome(
+            mission.mission_id, None, None, _blocked("budget_exhausted:money"), budget, state=state
+        )
+    eligible = affordable
     selected = select_with_policy(
         eligible,
         selection_policy,
@@ -1084,7 +1137,8 @@ def execute_mission_once(
     try:
 
 
-        execution = executor.execute(request)
+        with _wall_time_deadline(executor, execution_id, budget):
+            execution = executor.execute(request)
 
 
     except Exception as exc:
@@ -1126,6 +1180,13 @@ def execute_mission_once(
 
 
 
+    usage = execution.usage or ExecutionUsage()
+    budget, exceeded = budget.charge(
+        money=selected_pool.cost if usage.money is None else usage.money,
+        tokens=usage.tokens or 0,
+        wall_time_s=ended_at_epoch - started_at_epoch,
+    )
+    budget_reasons = tuple(f"budget_exhausted:{name}" for name in exceeded)
     running_history = selecting_history + (MissionStatus.RUNNING,)
 
 
@@ -1208,7 +1269,10 @@ def execute_mission_once(
     if execution.status is not ExecutionStatus.SUCCEEDED:
 
 
-        acceptance = AcceptanceResult(AcceptanceDecision.NOT_DONE, ("execution_not_succeeded",))
+        acceptance = AcceptanceResult(
+            AcceptanceDecision.BLOCK if exceeded else AcceptanceDecision.NOT_DONE,
+            ("execution_not_succeeded",) + budget_reasons,
+        )
 
 
         attempt = MissionAttempt(
@@ -1238,7 +1302,7 @@ def execute_mission_once(
             ended_at_epoch=ended_at_epoch,
 
 
-            failure_class=_failure_class_for_execution(execution),
+            failure_class=FailureClass.BUDGET if exceeded else _failure_class_for_execution(execution),
 
 
             cost=selected_pool.cost,
@@ -1269,98 +1333,81 @@ def execute_mission_once(
 
 
 
-    budget_after = budget.consume(verifier_attempts=1)
+    acceptance: AcceptanceResult
+    budget_after = budget
+    final_history = running_history
+    if exceeded:
+        acceptance = AcceptanceResult(AcceptanceDecision.BLOCK, budget_reasons)
+    else:
+        budget_after = budget.consume(verifier_attempts=1)
+        final_history = running_history + (MissionStatus.VERIFYING,)
+        evidence = normalizer(
+            request=request,
+            orchestrator_id=selected,
+            adapter_version=executor.descriptor.version,
+            output=dict(execution.output),
+            attempt_id=f"attempt-{attempt_number}",
+        )
+        verification_reasons: tuple[str, ...] = ()
+        if verifier is not None:
+            verification_started = monotonic()
+            verdict = verifier(
+                request,
+                execution,
+                budget_after.wall_time_limit_s - budget_after.wall_time_used_s,
+            )
+            # The normalizer binds the evidence; only the verifier vouches for it.
+            evidence = replace(
+                evidence,
+                passed=evidence.passed and verdict.passed,
+                verifier_id=verdict.verifier_id,
+                provenance_root=verdict.provenance_root,
+                payload_digest=verdict.payload_digest,
+            )
+            verification_reasons = (verdict.reason,) if verdict.reason else ()
+            budget_after, exceeded = budget_after.charge(
+                wall_time_s=monotonic() - verification_started
+            )
+        acceptance = evaluate_acceptance(
+            acceptance_context, (evidence,), now_epoch=now_epoch, executor_done=True
+        )
+        if exceeded:
+            acceptance = AcceptanceResult(
+                AcceptanceDecision.BLOCK,
+                tuple(f"budget_exhausted:{name}" for name in exceeded) + verification_reasons,
+            )
+        elif verification_reasons:
+            acceptance = replace(acceptance, reasons=acceptance.reasons + verification_reasons)
 
-
-    evidence = normalizer(
-
-
-        request=request,
-
-
-        orchestrator_id=selected,
-
-
-        adapter_version=executor.descriptor.version,
-
-
-        output=dict(execution.output),
-
-
-        attempt_id=f"attempt-{attempt_number}",
-
-
-    )
-
-
-    acceptance = evaluate_acceptance(acceptance_context, (evidence,), now_epoch=now_epoch, executor_done=True)
-
-
-    terminal_status = MissionStatus.ACCEPTED if acceptance.decision is AcceptanceDecision.ACCEPT else MissionStatus.BLOCKED
-
-
+    accepted = acceptance.decision is AcceptanceDecision.ACCEPT
+    terminal_status = MissionStatus.ACCEPTED if accepted else MissionStatus.BLOCKED
+    failure_class = FailureClass.BUDGET if exceeded else FailureClass.ACCEPTANCE
     attempt = MissionAttempt(
-
-
         attempt_number,
-
-
         execution_id,
-
-
         selected,
-
-
         execution.status,
-
-
         acceptance.decision,
-
-
         acceptance.reasons,
-
-
         started_at_epoch=started_at_epoch,
-
-
         ended_at_epoch=ended_at_epoch,
-
-
-        failure_class=None if acceptance.decision is AcceptanceDecision.ACCEPT else FailureClass.ACCEPTANCE,
-
-
+        failure_class=None if accepted else failure_class,
         cost=selected_pool.cost,
-
-
     )
-
-
     state = _state(
-
-
         mission.mission_id,
-
-
         terminal_status,
-
-
         attempts=(attempt,),
-
-
-        history=running_history + (MissionStatus.VERIFYING, terminal_status),
+        history=final_history + (terminal_status,),
     )
-
-
-    return MissionOutcome(mission.mission_id, selected, execution, acceptance, budget_after, (selected,), state)
-
-
-
-
-
-
+    return MissionOutcome(
+        mission.mission_id, selected, execution, acceptance, budget_after, (selected,), state
+    )
 
 
 def _terminal_from_failed_outcome(outcome: MissionOutcome) -> MissionStatus:
+    if any(reason.startswith("budget_exhausted") for reason in outcome.acceptance.reasons):
+        return MissionStatus.BLOCKED
 
 
     if outcome.execution is not None and outcome.execution.status is ExecutionStatus.CANCELLED:
@@ -1437,6 +1484,7 @@ def execute_mission(
 
 
     selection_policy: SelectionPolicy | None = None,
+    verifier: MissionVerifier | None = None,
 
 
 ) -> MissionOutcome:
@@ -1541,6 +1589,7 @@ def execute_mission(
 
 
             selection_policy=selection_policy,
+            verifier=verifier,
             execution_context=execution_context,
 
 
