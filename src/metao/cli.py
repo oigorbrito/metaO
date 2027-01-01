@@ -12,6 +12,7 @@ import argparse
 import importlib
 import json
 from pathlib import Path
+import sqlite3
 import sys
 from typing import Any, Callable, Mapping, Sequence, TextIO
 
@@ -37,6 +38,19 @@ from .verification import VerificationSpec
 
 
 DEFAULT_DB = ".metao/metao.db"
+
+
+def database_error_view(exc: sqlite3.Error) -> dict[str, str]:
+    """Explain a database failure in the same JSON shape as every other error."""
+
+    code = getattr(exc, "sqlite_errorcode", None)
+    # The low byte is the primary result code; the rest is the extended detail.
+    if code is not None and code & 0xFF in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
+        return {
+            "error": "DatabaseBusy",
+            "message": f"{exc}; another process is using the metaO database, try again",
+        }
+    return {"error": type(exc).__name__, "message": f"metaO database error: {exc}"}
 
 
 class CLIInputError(ValueError):
@@ -464,7 +478,7 @@ def main(argv: Sequence[str] | None = None, *, stdout: TextIO | None = None, std
             from .doctor import run_doctor
             result = run_doctor(args.db, args.factory)
             _write_json(result, out)
-            return 0
+            return 1 if result["overall_status"] == "FAIL" else 0
 
         run_spec = _load_run_spec(args.mission_file) if args.command == "run" else None
 
@@ -562,6 +576,9 @@ def main(argv: Sequence[str] | None = None, *, stdout: TextIO | None = None, std
         ValueError,
     ) as exc:
         _write_json({"error": type(exc).__name__, "message": str(exc)}, err)
+        return 2
+    except sqlite3.Error as exc:
+        _write_json(database_error_view(exc), err)
         return 2
 
 
