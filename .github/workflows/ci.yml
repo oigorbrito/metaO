@@ -24,7 +24,7 @@ jobs:
       - name: Unit and architecture tests
         run: python -m unittest discover -s tests/unit -p 'test_*.py' -v
       - name: Install web dependencies
-        run: npm install --ignore-scripts
+        run: npm ci --ignore-scripts
       - name: TypeScript validation
         run: npm run lint
       - name: Web security headers
