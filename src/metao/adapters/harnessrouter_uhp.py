@@ -193,7 +193,12 @@ class HarnessRouterUhpAdapter:
 
     def _default_transport(self, method: str, path: str, body: Any | None) -> Any:
         data = None if body is None else json.dumps(body).encode("utf-8")
-        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            # Without it the server answers in its newest version, not the one written here.
+            "UHP-Version": PROTOCOL_VERSION,
+        }
         if self._api_token:
             headers["Authorization"] = f"Bearer {self._api_token}"
         request = urllib.request.Request(
@@ -222,17 +227,44 @@ class HarnessRouterUhpAdapter:
             return HealthReport(HealthStatus.UNHEALTHY, "HarnessRouter API token is not configured")
         try:
             self._request("GET", "/v1/uhp")
-        except (HarnessRouterHttpError, OSError) as exc:
+            problem = self._harness_problem()
+        except HarnessRouterHttpError as exc:
+            status = (
+                HealthStatus.UNHEALTHY
+                if exc.status_code in {401, 403}
+                else HealthStatus.DEGRADED
+            )
+            return HealthReport(status, f"HarnessRouter check failed: {exc}")
+        except (OSError, ValueError) as exc:
+            # ValueError: the address answers, but not with JSON (a console page, for example).
             return HealthReport(HealthStatus.UNHEALTHY, f"HarnessRouter unreachable: {exc}")
+        if problem:
+            return HealthReport(HealthStatus.UNHEALTHY, problem)
+        return HealthReport(HealthStatus.HEALTHY, "HarnessRouter reachable, harness present")
+
+    def _harness_problem(self) -> str | None:
+        """Say why the configured harness cannot run, or None when it can."""
+
         try:
             self._request("GET", f"/v1/harnesses/{self._harness_id}")
+            return None
         except HarnessRouterHttpError as exc:
-            if exc.status_code == 404:
-                return HealthReport(HealthStatus.UNHEALTHY, "configured harness not found")
-            return HealthReport(HealthStatus.DEGRADED, f"harness check failed: {exc}")
-        except OSError as exc:
-            return HealthReport(HealthStatus.DEGRADED, f"harness check failed: {exc}")
-        return HealthReport(HealthStatus.HEALTHY, "HarnessRouter reachable, harness present")
+            if exc.status_code != 404:
+                raise
+        # Built-in harnesses (codex, claude-code, ...) run by name but are listed only here.
+        try:
+            listing = self._request("GET", "/v1/bases")
+        except HarnessRouterHttpError as exc:
+            if exc.status_code != 404:
+                raise
+            listing = None
+        bases = listing.get("bases") if isinstance(listing, Mapping) else None
+        for base in bases if isinstance(bases, list) else []:
+            if isinstance(base, Mapping) and base.get("id") == self._harness_id:
+                if base.get("status") == "ready":
+                    return None
+                return str(base.get("statusReason") or "configured harness is not ready")
+        return "configured harness not found"
 
     def _input_text(self, request: ExecutionRequest) -> str:
         text = request.mission.objective

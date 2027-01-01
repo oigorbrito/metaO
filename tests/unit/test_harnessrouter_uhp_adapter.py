@@ -255,6 +255,37 @@ class HarnessRouterUhpAdapterTests(unittest.TestCase):
                                           api_token="t", transport=transport)
         self.assertIs(adapter.health().status, HealthStatus.UNHEALTHY)
 
+    def _health_with(self, answers: dict[str, object], harness_id: str = "codex"):
+        def transport(method, path, body):
+            answer = answers.get(path, HarnessRouterHttpError(404))
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        return HarnessRouterUhpAdapter(
+            base_url="https://hr.example", harness_id=harness_id, api_token="t", transport=transport
+        ).health()
+
+    def test_health_finds_built_in_harnesses(self) -> None:
+        bases = {"bases": [
+            {"id": "codex", "status": "ready"},
+            {"id": "aider", "status": "not_installed", "statusReason": "Aider is not installed"},
+        ]}
+        answers = {"/v1/uhp": {}, "/v1/bases": bases}
+        self.assertIs(self._health_with(answers).status, HealthStatus.HEALTHY)
+        missing = self._health_with(answers, "aider")
+        self.assertIs(missing.status, HealthStatus.UNHEALTHY)
+        self.assertIn("not installed", missing.reason)
+        self.assertIs(self._health_with(answers, "nope").status, HealthStatus.UNHEALTHY)
+
+    def test_health_rejected_token_is_unhealthy(self) -> None:
+        answers = {"/v1/uhp": {}, "/v1/harnesses/codex": HarnessRouterHttpError(401)}
+        self.assertIs(self._health_with(answers).status, HealthStatus.UNHEALTHY)
+
+    def test_health_address_that_does_not_speak_json_is_unhealthy(self) -> None:
+        answers = {"/v1/uhp": ValueError("not JSON")}
+        self.assertIs(self._health_with(answers).status, HealthStatus.UNHEALTHY)
+
     def test_health_healthy_when_reachable_and_present(self) -> None:
         self.assertIs(_adapter(FakeUhp()).health().status, HealthStatus.HEALTHY)
 
