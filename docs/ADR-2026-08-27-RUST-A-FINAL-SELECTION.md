@@ -2,6 +2,7 @@
 
 Date: 2026-08-27
 Status: Accepted for implementation planning
+Superseded by: `docs/ADR-2027-01-01-PYTHON-ONLY.md`
 Repository: `tihotm/metaO`
 
 ## Decision

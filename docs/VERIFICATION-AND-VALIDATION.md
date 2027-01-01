@@ -78,6 +78,8 @@ The repository has a validated local release path on the historical canonical ca
 
 ## Post-PR-343 final-closure delta
 
+Historical: the Rust chassis and the `cargo` commands in this section were removed by `docs/ADR-2027-01-01-PYTHON-ONLY.md` and last existed in commit `467647562d0a`.
+
 PR #343 was merged into `main` at `19152a5451a55bdf354b14d4ac88f08f0c335187`. The Rust chassis is now the primary current-head evidence path for the post-MVP operationalization wave.
 
 Additional evidence added on branch `post-mvp/final-closure-v1`:

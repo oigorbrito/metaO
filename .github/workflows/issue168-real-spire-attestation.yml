@@ -8,8 +8,6 @@ on:
       - 'scripts/run_issue_168_real_spire_attestation.py'
       - 'scripts/validate_scientific_validation_matrix.py'
       - 'docs/scientific-validation-matrix.json'
-      - 'experiments/rust-chassis-a/metao-contracts/src/workload_identity.rs'
-      - 'experiments/rust-chassis-a/metao-contracts/tests/workload_identity_tests.rs'
   workflow_dispatch:
 
 permissions:
@@ -23,7 +21,6 @@ jobs:
       SPIRE_SHA256: 'ca1a4d1155317bdd2afc7f36663828a10410c7c840e54725b90b4064b0a301c7'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
 
       - name: Install pinned SPIRE release
         run: |
@@ -50,10 +47,6 @@ jobs:
       - name: Validate scientific receipt
         run: |
           python scripts/validate_scientific_validation_matrix.py             --receipt .artifacts/issue-168-t5-scientific-receipt.json
-
-      - name: Validate provider-neutral workload identity contract
-        working-directory: experiments/rust-chassis-a
-        run: cargo test -p metao-contracts --test workload_identity_tests --verbose
 
       - name: Enforce secret-free attestation evidence
         run: |

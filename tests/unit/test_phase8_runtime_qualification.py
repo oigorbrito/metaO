@@ -6,8 +6,6 @@ import sys
 import unittest
 from pathlib import Path
 
-from metao.cutover import CapabilityAuthority, default_phase8_cutover_state
-
 
 ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ROOT / "golden" / "phase6_shadow_v1.json"
@@ -25,18 +23,6 @@ def _run_shadow_oracle() -> list[dict]:
 
 
 class Phase8RuntimeQualificationTests(unittest.TestCase):
-    def test_runtime_is_rust_active_after_phase8_cutover(self) -> None:
-        state = default_phase8_cutover_state()
-        self.assertEqual(state.authority_for("runtime"), CapabilityAuthority.RUST_ACTIVE)
-        self.assertEqual(state.authority_for("acceptance"), CapabilityAuthority.RUST_ACTIVE)
-        self.assertEqual(state.authority_for("unknown_capability"), CapabilityAuthority.PYTHON)
-
-    def test_runtime_rollback_is_idempotent_and_restores_python(self) -> None:
-        state = default_phase8_cutover_state()
-        rolled_back = state.rollback("runtime")
-        self.assertEqual(rolled_back.authority_for("runtime"), CapabilityAuthority.PYTHON)
-        self.assertEqual(rolled_back.rollback("runtime"), rolled_back)
-
     def test_sustained_parity_gate_uses_the_frozen_shadow_corpus(self) -> None:
         corpus = json.loads(CORPUS.read_text(encoding="utf-8"))
         results = _run_shadow_oracle()
