@@ -251,10 +251,20 @@ Python 3.13 or newer is required.
 
    This second example is intentionally denied by policy before runtime selection. A `BLOCKED` result demonstrates that metaO governance remains authoritative before runtime execution.
 
-### Verification and budget
+### Verification, budget and interrupted missions
 
 - **Verification:** `metao run` rejects an allowed mission with no `verification` command. Use the check that proves the work, for example `["{python}", "-m", "pytest", "-q"]`, with optional `timeout_s` (default 300) and `cwd`. If you set `trusted_verifiers`, it must include `metao-command-verifier`.
 - **Budget:** every attempt is charged, including failed ones. Money is the amount the runtime reports, or its catalog `cost` when it reports none. Tokens are charged only when the runtime reports them; otherwise `inspect` shows `usage: null`. At the wall-time limit metaO asks the runtime to cancel, and a runtime that ignores the request is blocked when it returns.
+- **Interrupted mission:** if the metaO process dies, `metao status` shows `INTERRUPTED` after 15 seconds without a heartbeat. Work is never repeated automatically, because the lost attempt may have had external effects. Check those effects, then run:
+
+  ```console
+  metao recover MISSION_ID
+  metao approve MISSION_ID --approver YOUR_NAME
+  metao resume MISSION_ID
+  ```
+
+  To end the mission instead, run `metao cancel MISSION_ID`.
+
 ### Re-running the quickstart
 
 Mission and runtime state are durable under `.metao/`. Re-running a mission with the same mission id against the same database is intentionally rejected as a duplicate. To repeat the quickstart from a clean local state, remove `.metao/` first.
