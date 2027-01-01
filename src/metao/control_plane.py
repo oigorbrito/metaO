@@ -178,6 +178,7 @@ AttemptStarted = Callable[[AttemptExecutionContext], None]
 
 AttemptFinished = Callable[[AttemptExecutionContext, ExecutionResult, float], None]
 ExternalExecutionObserved = Callable[[AttemptExecutionContext, str], None]
+ProgressObserved = Callable[["tuple[MissionAttempt, ...]", AcceptanceBudget], None]
 
 
 
@@ -1485,6 +1486,7 @@ def execute_mission(
 
     selection_policy: SelectionPolicy | None = None,
     verifier: MissionVerifier | None = None,
+    on_progress: ProgressObserved | None = None,
 
 
 ) -> MissionOutcome:
@@ -1612,6 +1614,8 @@ def execute_mission(
 
 
         current_budget = outcome.budget
+        if on_progress is not None:
+            on_progress(tuple(attempt_records), current_budget)
 
 
 
