@@ -134,7 +134,7 @@ def _certification_revocation_db(db: str) -> str:
 def _combined_help(stream: TextIO) -> None:
     stream.write("usage: metao [--db DB] COMMAND ...\n\n")
     stream.write("metaO control-plane operator CLI\n\n")
-    stream.write("mission commands: doctor, run, status, inspect, list, events, approve, resume, cancel\n")
+    stream.write("mission commands: doctor, run, status, inspect, list, events, approve, resume, recover, cancel\n")
     stream.write(
         "runtime commands: runtime-benchmark-import (benchmark-import), benchmark-family-import, runtime-benchmarks, observed-performance-import, runtime-observed-performance, runtimes, runtime-inspect, "
         "runtime-quarantine, runtime-restore, runtime-history, runtime-certificates, "

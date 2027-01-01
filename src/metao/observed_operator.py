@@ -14,7 +14,7 @@ from .core import ExecutionStatus, Mission
 from .execution_handle import ActiveExecutionHandle
 from .governance import AcceptanceBudget, PolicyDecision
 from .acceptance import AcceptanceContext
-from .mission_store import MissionAlreadyExists, MissionNotFound, MissionRecord
+from .mission_store import MissionNotFound, MissionRecord
 from .observability import EventLedgerPort, MissionEvent, MissionEventKind
 from .operator import MissionOperator
 from .verification import VerificationSpec
@@ -139,12 +139,7 @@ class ObservableMissionOperator:
         max_attempts: int = 2,
         verification: VerificationSpec | None = None,
     ) -> MissionOutcome:
-        try:
-            self._operator.inspect(mission.mission_id)
-        except MissionNotFound:
-            pass
-        else:
-            raise MissionAlreadyExists(mission.mission_id)
+        self._operator.ensure_startable(mission.mission_id)
 
         self._event(
             mission.mission_id,
@@ -178,23 +173,40 @@ class ObservableMissionOperator:
         )
         self._record_attempts(outcome, now_epoch=now_epoch)
 
-        record = self._operator.inspect(mission.mission_id)
-        if record.approval_request is not None:
-            request = record.approval_request
-            self._event(
-                mission.mission_id,
-                MissionEventKind.APPROVAL_REQUESTED,
-                payload={
-                    "approval_id": request.approval_id,
-                    "execution_id": request.execution_id,
-                    "subject_state_id": request.subject_state_id,
-                    "policy_bundle_id": request.policy_bundle_id,
-                    "reason": request.reason,
-                },
-                now_epoch=now_epoch,
-            )
+        self._record_approval_request(
+            self._operator.inspect(mission.mission_id), now_epoch=now_epoch
+        )
         self._record_terminal(outcome, now_epoch=now_epoch)
         return outcome
+
+    def _record_approval_request(self, record: MissionRecord, *, now_epoch: float) -> None:
+        request = record.approval_request
+        if request is None:
+            return
+        self._event(
+            record.mission_id,
+            MissionEventKind.APPROVAL_REQUESTED,
+            payload={
+                "approval_id": request.approval_id,
+                "execution_id": request.execution_id,
+                "subject_state_id": request.subject_state_id,
+                "policy_bundle_id": request.policy_bundle_id,
+                "reason": request.reason,
+            },
+            now_epoch=now_epoch,
+        )
+
+    def recover(
+        self,
+        mission_id: str,
+        *,
+        stale_after_s: float | None = None,
+        now_epoch: float = 0.0,
+    ) -> MissionRecord:
+        record = self._operator.recover(mission_id, stale_after_s=stale_after_s)
+        self._record_approval_request(record, now_epoch=now_epoch)
+        self._record_terminal(record.outcome, now_epoch=now_epoch)
+        return record
 
     def approve(
         self,

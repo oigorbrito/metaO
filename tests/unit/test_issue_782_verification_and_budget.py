@@ -23,8 +23,9 @@ from metao.core import (
 )
 from metao.execution_handle import InMemoryExecutionHandleStore
 from metao.governance import AcceptanceBudget, evaluate_policy
-from metao.mission_store import InMemoryMissionStore
-from metao.operator import MissionOperator
+from metao.mission_store import InMemoryMissionStore, MissionInterrupted
+from metao.operator import MissionNotRecoverable, MissionOperator
+from metao.run_journal import MissionRunLost
 from metao.sqlite_store import SQLiteMissionStore
 from metao.strategy import OrchestratorPoolState, OrchestratorStatus
 from metao.verification import CommandVerifier, VerificationSpec
@@ -174,6 +175,65 @@ class BudgetTests(unittest.TestCase):
         outcome = run(build(runtime), budget=replace(BUDGET, wall_time_limit_s=0.1))
         self.assertEqual(runtime.cancelled, ["m-exec-1"])
         self.assertIn("budget_exhausted:wall_time", outcome.acceptance.reasons)
+
+
+class RecoveryTests(unittest.TestCase):
+    def setUp(self):
+        tempdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tempdir.cleanup)
+        self.store = SQLiteMissionStore(Path(tempdir.name) / "m.db")
+
+    def _crash(self, *runtimes):
+        def normalizer(**kwargs):
+            raise KeyboardInterrupt
+
+        operator = build(*runtimes, store=self.store, normalizer=normalizer)
+        with self.assertRaises(KeyboardInterrupt):
+            run(operator)
+        return operator
+
+    def test_interrupted_mission_keeps_earlier_attempts_and_their_cost(self):
+        operator = self._crash(Runtime("A", (ExecutionStatus.FAILED, None)), Runtime("B"))
+        with self.assertRaises(MissionInterrupted):
+            run(operator)
+        record = operator.recover("m")
+        self.assertIs(record.status, MissionStatus.WAITING_APPROVAL)
+        self.assertEqual([item.execution_id for item in record.outcome.state.attempts], ["m-exec-1", "m-exec-2"])
+        self.assertEqual(record.outcome.budget.money_used, 2.0)
+
+    def test_cancel_ends_an_interrupted_mission(self):
+        self.assertIs(self._crash(Runtime("A")).cancel("m").status, MissionStatus.CANCELLED)
+
+    def test_live_and_finished_missions_are_not_recoverable(self):
+        errors = []
+
+        def recover_while_running():
+            try:
+                operator.recover("m")
+            except MissionNotRecoverable as exc:
+                errors.append(str(exc))
+
+        operator = build(Runtime("A", hook=recover_while_running), store=self.store)
+        run(operator)
+        self.assertEqual(errors, ["mission is still running: m"])
+        with self.assertRaises(MissionNotRecoverable):
+            operator.recover("m")
+
+    def test_late_owner_cannot_overwrite_a_recovered_resume(self):
+        late = Runtime("A")
+        operator = build(late, store=self.store)
+        run(operator, require_human=True)
+        operator.approve("m", approver_id="h")
+        late.hook = lambda: operator.recover("m", stale_after_s=-1)
+        with self.assertRaises(MissionRunLost):
+            operator.resume("m")
+        self.assertEqual(operator.inspect("m").approval_request.approval_id, "m:approval:2")
+
+    def test_invalid_run_that_never_dispatched_leaves_no_trace(self):
+        operator = build(Runtime("A"), store=self.store)
+        with self.assertRaises(ValueError):
+            run(operator, now_epoch=-1.0)
+        self.assertIs(run(operator).state.status, MissionStatus.ACCEPTED)
 
 
 if __name__ == "__main__":
