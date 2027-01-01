@@ -93,7 +93,7 @@ class OperatorBootstrapNegativeE2ETests(unittest.TestCase):
                 str(invalid_db),
                 "doctor",
             )
-            self.assertEqual(bad_db_result.returncode, 0, bad_db_result.stderr)
+            self.assertEqual(bad_db_result.returncode, 1, bad_db_result.stderr)
             self.assertEqual(bad_db_result.stderr, "")
             payload = json.loads(bad_db_result.stdout)
             checks = {item["name"]: item for item in payload["checks"]}
@@ -147,7 +147,7 @@ class OperatorBootstrapNegativeE2ETests(unittest.TestCase):
                 str(mission_db),
                 "doctor",
             )
-            self.assertEqual(missing_catalog.returncode, 0, missing_catalog.stderr)
+            self.assertEqual(missing_catalog.returncode, 1, missing_catalog.stderr)
             self.assertEqual(missing_catalog.stderr, "")
             payload = json.loads(missing_catalog.stdout)
             checks = {item["name"]: item for item in payload["checks"]}

@@ -102,7 +102,6 @@ Representative qualified areas include:
 - runtime certification / revocation;
 - adapter boundaries;
 - local release gates;
-- Rust discovery / governed-execution composition;
 - external-effect deduplication;
 - multiprocess fencing;
 - composed fault-injection/system-closure tests;
@@ -208,6 +207,8 @@ Python 3.13 or newer is required.
 
    For this committed quickstart configuration, `overall_status` should be `PASS` and `RUNTIME_CATALOG` should report `count=1`.
 
+   `metao doctor` exits with code 1 when any check fails, so scripts can rely on it. A missing factory (`NOT_CONFIGURED`) exits 0.
+
 5. **List the admitted runtime**:
 
    ```console
@@ -232,6 +233,8 @@ Python 3.13 or newer is required.
 
    The expected mission state is `ACCEPTED`, with `acceptance_decision` equal to `ACCEPT` and `orchestrator_id` equal to `quickstart-local`.
 
+   The mission file declares a `verification` command. metaO runs it after the runtime finishes and accepts the mission only when it exits with code 0. The command reads the mission and the runtime output as JSON on stdin; `{python}` expands to the interpreter that runs metaO.
+
 8. **Verify persistence from separate CLI invocations**:
 
    ```console
@@ -248,6 +251,20 @@ Python 3.13 or newer is required.
    ```
 
    This second example is intentionally denied by policy before runtime selection. A `BLOCKED` result demonstrates that metaO governance remains authoritative before runtime execution.
+
+### Verification, budget and interrupted missions
+
+- **Verification:** `metao run` rejects an allowed mission with no `verification` command. Use the check that proves the work, for example `["{python}", "-m", "pytest", "-q"]`, with optional `timeout_s` (default 300) and `cwd`. If you set `trusted_verifiers`, it must include `metao-command-verifier`.
+- **Budget:** every attempt is charged, including failed ones. Money is the amount the runtime reports, or its catalog `cost` when it reports none. Tokens are charged only when the runtime reports them; otherwise `inspect` shows `usage: null`. At the wall-time limit metaO asks the runtime to cancel, and a runtime that ignores the request is blocked when it returns.
+- **Interrupted mission:** if the metaO process dies, `metao status` shows `INTERRUPTED` after 15 seconds without a heartbeat. Work is never repeated automatically, because the lost attempt may have had external effects. Check those effects, then run:
+
+  ```console
+  metao recover MISSION_ID
+  metao approve MISSION_ID --approver YOUR_NAME
+  metao resume MISSION_ID
+  ```
+
+  To end the mission instead, run `metao cancel MISSION_ID`.
 
 ### Re-running the quickstart
 

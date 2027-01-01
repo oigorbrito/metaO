@@ -1,5 +1,7 @@
 # Phase 8 runtime retirement gate
 
+Superseded by: `docs/ADR-2027-01-01-PYTHON-ONLY.md`. The gate passed in tests but was never connected to the product.
+
 Status: executed locally on the Phase 8 runtime-qualification branch.
 
 This gate exists to decide whether the Rust runtime is qualified for operational promotion while the Python oracle remains available as historical reference and test oracle.

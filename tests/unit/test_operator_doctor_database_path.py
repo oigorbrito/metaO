@@ -33,7 +33,7 @@ class OperatorDoctorDatabasePathTests(unittest.TestCase):
                 stderr=stderr,
             )
 
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 1)
         self.assertEqual(stderr.getvalue(), "")
         data = json.loads(stdout.getvalue())
         checks = {item["name"]: item for item in data["checks"]}

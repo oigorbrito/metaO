@@ -104,6 +104,7 @@ class MetaOCliV1Tests(unittest.TestCase):
                         "wall_time_limit_s": 60,
                         "verifier_attempt_limit": 3,
                     },
+                    "verification": {"command": ["{python}", "-c", "pass"]},
                     "acceptance_context": {
                         "subject_id": "subject-1",
                         "subject_state_id": "state-1",

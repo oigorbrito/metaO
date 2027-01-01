@@ -13,7 +13,8 @@ const DB_PATH = process.env.METAO_DB || '.metao/metao.db';
 const UI_ACTOR = process.env.METAO_UI_ACTOR || 'operator-ui';
 const MUTATIONS_ENABLED = process.env.METAO_WEB_MUTATIONS === '1';
 
-function cli(args: string[]): Promise<any> {
+// reportExitCodes: non-zero codes that still carry a JSON report on stdout.
+function cli(args: string[], reportExitCodes: number[] = []): Promise<any> {
   return new Promise((resolve, reject) => {
     execFile(
       CLI_BIN,
@@ -25,7 +26,7 @@ function cli(args: string[]): Promise<any> {
         maxBuffer: 10 * 1024 * 1024,
       },
       (error, stdout, stderr) => {
-        if (error) {
+        if (error && !reportExitCodes.includes(Number(error.code))) {
           let detail: any = null;
           try {
             detail = JSON.parse((stderr || '').trim());
@@ -149,7 +150,8 @@ async function startServer() {
 
   app.get('/api/doctor', async (_req, res) => {
     try {
-      res.json(await cli(['doctor']));
+      // doctor exits 1 when a check fails; the console still shows the report.
+      res.json(await cli(['doctor'], [1]));
     } catch (error: any) {
       res.status(500).json({ error: error.message });
     }

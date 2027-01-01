@@ -12,6 +12,7 @@ import argparse
 import importlib
 import json
 from pathlib import Path
+import sqlite3
 import sys
 from typing import Any, Callable, Mapping, Sequence, TextIO
 
@@ -23,13 +24,33 @@ from .governance import AcceptanceBudget, evaluate_policy
 from .mission_store import MissionAlreadyExists, MissionNotFound, MissionRecord
 from .observability import MissionEvent, MissionEventKind, thaw_event_value
 from .observed_operator import ObservableMissionOperator
-from .operator import MissionApprovalError, MissionCancellationError, MissionOperator
+from .operator import (
+    MissionApprovalError,
+    MissionCancellationError,
+    MissionNotRecoverable,
+    MissionOperator,
+)
+from .run_journal import DEFAULT_STALE_AFTER_S, MissionRunLost, RunJournal
 from .sqlite_event_ledger import EventLedgerCorrupt, SQLiteEventLedger
 from .sqlite_execution_handle import ExecutionHandleCorrupt, SQLiteExecutionHandleStore
 from .sqlite_store import SQLiteMissionStore
+from .verification import VerificationSpec
 
 
 DEFAULT_DB = ".metao/metao.db"
+
+
+def database_error_view(exc: sqlite3.Error) -> dict[str, str]:
+    """Explain a database failure in the same JSON shape as every other error."""
+
+    code = getattr(exc, "sqlite_errorcode", None)
+    # The low byte is the primary result code; the rest is the extended detail.
+    if code is not None and code & 0xFF in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
+        return {
+            "error": "DatabaseBusy",
+            "message": f"{exc}; another process is using the metaO database, try again",
+        }
+    return {"error": type(exc).__name__, "message": f"metaO database error: {exc}"}
 
 
 class CLIInputError(ValueError):
@@ -54,6 +75,30 @@ def _string_set(data: Mapping[str, Any], key: str) -> frozenset[str]:
     if not isinstance(value, list) or any(not isinstance(item, str) or not item for item in value):
         raise CLIInputError(f"{key} must be a list of non-empty strings")
     return frozenset(value)
+
+
+def _load_verification(root: Mapping[str, Any], *, required: bool) -> VerificationSpec | None:
+    value = root.get("verification")
+    if value is None:
+        if required:
+            raise CLIInputError(
+                "verification is required: declare the command that checks the result, "
+                'for example {"verification": {"command": ["{python}", "-m", "pytest", "-q"]}}'
+            )
+        return None
+    data = _as_object(value, "verification")
+    command = data.get("command")
+    timeout_s = data.get("timeout_s", 300.0)
+    cwd = data.get("cwd", ".")
+    if not isinstance(command, list) or not isinstance(cwd, str):
+        raise CLIInputError("verification requires a command list and an optional cwd string")
+    if isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)):
+        raise CLIInputError("verification timeout_s must be numeric")
+    try:
+        # Absolute, so that a later resume from another folder runs the same check.
+        return VerificationSpec(tuple(command), float(timeout_s), str(Path(cwd).resolve()))
+    except ValueError as exc:
+        raise CLIInputError(str(exc)) from exc
 
 
 def _load_run_spec(path: str | Path) -> dict[str, Any]:
@@ -152,6 +197,9 @@ def _load_run_spec(path: str | Path) -> dict[str, Any]:
         "execution_id_prefix": prefix,
         "now_epoch": now_epoch,
         "max_attempts": max_attempts,
+        "verification": _load_verification(
+            root, required=allowed and bool(acceptance_context.required_obligations)
+        ),
     }
 
 
@@ -274,6 +322,10 @@ def _record_view(record: MissionRecord, *, detailed: bool) -> dict[str, Any]:
                 "status": execution.status.value,
                 "output": dict(execution.output),
                 "error": execution.error,
+                "usage": None if execution.usage is None else {
+                    "tokens": execution.usage.tokens,
+                    "money": execution.usage.money,
+                },
             },
             "approval_request": None if request is None else {
                 "approval_id": request.approval_id,
@@ -342,6 +394,18 @@ def _active_or_mission_not_found(
         raise MissionNotFound(mission_id) from exc
 
 
+def _interrupted_view(store: SQLiteMissionStore, mission_id: str) -> dict[str, Any] | None:
+    intent = RunJournal(store).interrupted(mission_id)
+    if intent is None:
+        return None
+    return {
+        "mission_id": mission_id,
+        "status": "INTERRUPTED",
+        "last_heartbeat_epoch": intent.heartbeat_at_epoch,
+        "next_step": f"metao recover {mission_id}",
+    }
+
+
 def _write_json(value: Any, stream: TextIO) -> None:
     stream.write(json.dumps(value, sort_keys=True, separators=(",", ":"), default=str))
     stream.write("\n")
@@ -384,6 +448,19 @@ def _parser() -> argparse.ArgumentParser:
     resume_parser.add_argument("--factory", required=False, help="configured operator factory module:function")
     resume_parser.add_argument("--now-epoch", type=float, default=0.0)
 
+    recover_parser = sub.add_parser(
+        "recover", help="move an interrupted mission to human approval"
+    )
+    recover_parser.add_argument("mission_id")
+    recover_parser.add_argument("--factory", required=False, help="configured operator factory module:function")
+    recover_parser.add_argument("--now-epoch", type=float, default=0.0)
+    recover_parser.add_argument(
+        "--stale-after-s",
+        type=float,
+        default=DEFAULT_STALE_AFTER_S,
+        help="seconds without a heartbeat before the run counts as interrupted",
+    )
+
     cancel_parser = sub.add_parser("cancel", help="request cancellation of a running or waiting mission")
     cancel_parser.add_argument("mission_id")
     cancel_parser.add_argument("--factory", required=False, help="configured operator factory module:function")
@@ -401,7 +478,7 @@ def main(argv: Sequence[str] | None = None, *, stdout: TextIO | None = None, std
             from .doctor import run_doctor
             result = run_doctor(args.db, args.factory)
             _write_json(result, out)
-            return 0
+            return 1 if result["overall_status"] == "FAIL" else 0
 
         run_spec = _load_run_spec(args.mission_file) if args.command == "run" else None
 
@@ -413,6 +490,18 @@ def main(argv: Sequence[str] | None = None, *, stdout: TextIO | None = None, std
             operator = _load_operator(args.factory, store, ledger, handles)
             outcome = operator.run(**run_spec)
             _write_json(_record_view(operator.inspect(outcome.mission_id), detailed=False), out)
+            return 0
+        if args.command in {"status", "inspect"}:
+            interrupted = _interrupted_view(store, args.mission_id)
+            if interrupted is not None:
+                _write_json(interrupted, out)
+                return 0
+        if args.command == "recover":
+            operator = _load_operator(args.factory, store, ledger, handles)
+            record = operator.recover(
+                args.mission_id, stale_after_s=args.stale_after_s, now_epoch=args.now_epoch
+            )
+            _write_json(_record_view(record, detailed=False), out)
             return 0
         if args.command == "status":
             try:
@@ -475,6 +564,8 @@ def main(argv: Sequence[str] | None = None, *, stdout: TextIO | None = None, std
         MissionAlreadyExists,
         MissionApprovalError,
         MissionCancellationError,
+        MissionNotRecoverable,
+        MissionRunLost,
         ActiveExecutionNotFound,
         EventLedgerCorrupt,
         ExecutionHandleCorrupt,
@@ -485,6 +576,9 @@ def main(argv: Sequence[str] | None = None, *, stdout: TextIO | None = None, std
         ValueError,
     ) as exc:
         _write_json({"error": type(exc).__name__, "message": str(exc)}, err)
+        return 2
+    except sqlite3.Error as exc:
+        _write_json(database_error_view(exc), err)
         return 2
 
 

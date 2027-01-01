@@ -38,6 +38,7 @@ def base_payload() -> dict:
             "wall_time_limit_s": 2,
             "verifier_attempt_limit": 1,
         },
+        "verification": {"command": ["{python}", "-c", "pass"]},
         "acceptance_context": {
             "subject_id": "subject",
             "subject_state_id": "state",
