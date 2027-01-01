@@ -3,4 +3,3 @@
 /.github/CODEOWNERS @oigorbrito
 /scripts/ @oigorbrito
 /src/metao/ @oigorbrito
-/experiments/rust-chassis-a/ @oigorbrito

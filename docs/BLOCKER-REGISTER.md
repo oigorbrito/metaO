@@ -24,7 +24,6 @@ Current reconciliation note: the historical exact-head Windows local release gat
 | BLOCKER | TYPE | CURRENT_STATUS | IMPACT |
 |---|---|---|---|
 | `.smag/` workspace residue | local workspace hygiene | present | untracked local state exists in the checkout |
-| `experiments/rust-chassis-a/target/` residue | local workspace hygiene | present | build output exists in the checkout |
 
 ## Current execution blockers observed during final closure
 

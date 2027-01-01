@@ -102,7 +102,6 @@ Representative qualified areas include:
 - runtime certification / revocation;
 - adapter boundaries;
 - local release gates;
-- Rust discovery / governed-execution composition;
 - external-effect deduplication;
 - multiprocess fencing;
 - composed fault-injection/system-closure tests;
