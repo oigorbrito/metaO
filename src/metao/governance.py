@@ -134,6 +134,43 @@ class AcceptanceBudget:
         )
         return updated
 
+    def charge(
+        self,
+        *,
+        money: float = 0.0,
+        tokens: int = 0,
+        wall_time_s: float = 0.0,
+    ) -> tuple["AcceptanceBudget", tuple[str, ...]]:
+        """Record consumption that already happened and name every exceeded limit.
+
+        ``consume`` refuses an overrun, which is right before spending. Here the
+        resource is gone, so the budget is left exhausted, never reset.
+        """
+
+        if not _budget_values_are_finite(money, tokens, wall_time_s):
+            raise ValueError("budget consumption must be finite")
+        if min(money, tokens, wall_time_s) < 0:
+            raise ValueError("budget consumption cannot be negative")
+        money_used = self.money_used + money
+        tokens_used = self.tokens_used + tokens
+        wall_time_used_s = self.wall_time_used_s + wall_time_s
+        exceeded = tuple(
+            name
+            for name, used, limit in (
+                ("money", money_used, self.money_limit),
+                ("tokens", tokens_used, self.token_limit),
+                ("wall_time", wall_time_used_s, self.wall_time_limit_s),
+            )
+            if used > limit
+        )
+        charged = replace(
+            self,
+            money_used=min(money_used, self.money_limit),
+            tokens_used=min(tokens_used, self.token_limit),
+            wall_time_used_s=min(wall_time_used_s, self.wall_time_limit_s),
+        )
+        return charged, exceeded
+
 
 @dataclass(frozen=True)
 class BudgetReservation:

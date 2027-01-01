@@ -17,6 +17,7 @@ from metao.core import (
     ExecutionRequest,
     ExecutionResult,
     ExecutionStatus,
+    ExecutionUsage,
     HealthReport,
     HealthStatus,
     OrchestratorDescriptor,
@@ -167,7 +168,10 @@ class CrewAIOrchestratorAdapter:
                 output = {"result": getattr(raw, "raw")}
             else:
                 output = {"result": raw}
-            result = ExecutionResult(request.execution_id, self.descriptor.orchestrator_id, ExecutionStatus.SUCCEEDED, output=output)
+            result = ExecutionResult(request.execution_id, self.descriptor.orchestrator_id, ExecutionStatus.SUCCEEDED, output=output,
+                                     usage=ExecutionUsage.from_total_tokens(
+                                         getattr(getattr(raw, "token_usage", None), "total_tokens", None)
+                                     ))
         except Exception as exc:
             result = ExecutionResult(request.execution_id, self.descriptor.orchestrator_id, ExecutionStatus.FAILED, error=str(exc))
             try:

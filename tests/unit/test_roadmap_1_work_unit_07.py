@@ -66,7 +66,7 @@ class ObservabilityEventLedgerV1Tests(unittest.TestCase):
             "policy-1",
             frozenset({"execution_result"}),
         )
-        self.budget = AcceptanceBudget(2.0, 1000, 60.0, 5)
+        self.budget = AcceptanceBudget(10.0, 1000, 60.0, 5)
         self.allow = evaluate_policy(policy_bundle_id="policy-1", allowed=True)
 
     def _operator(

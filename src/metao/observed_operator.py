@@ -17,6 +17,7 @@ from .acceptance import AcceptanceContext
 from .mission_store import MissionAlreadyExists, MissionNotFound, MissionRecord
 from .observability import EventLedgerPort, MissionEvent, MissionEventKind
 from .operator import MissionOperator
+from .verification import VerificationSpec
 
 
 _TERMINAL = frozenset(
@@ -136,6 +137,7 @@ class ObservableMissionOperator:
         execution_id_prefix: str | None = None,
         now_epoch: float = 0.0,
         max_attempts: int = 2,
+        verification: VerificationSpec | None = None,
     ) -> MissionOutcome:
         try:
             self._operator.inspect(mission.mission_id)
@@ -172,6 +174,7 @@ class ObservableMissionOperator:
             execution_id_prefix=execution_id_prefix,
             now_epoch=now_epoch,
             max_attempts=max_attempts,
+            verification=verification,
         )
         self._record_attempts(outcome, now_epoch=now_epoch)
 

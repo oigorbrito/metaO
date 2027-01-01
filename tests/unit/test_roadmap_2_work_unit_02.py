@@ -305,6 +305,7 @@ class DeclarativeRuntimeCatalogV1Tests(unittest.TestCase):
                             "wall_time_limit_s": 60,
                             "verifier_attempt_limit": 4,
                         },
+                        "verification": {"command": ["{python}", "-c", "pass"]},
                         "acceptance_context": {
                             "subject_id": "subject-wu02",
                             "subject_state_id": "state-wu02",

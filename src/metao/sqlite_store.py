@@ -21,7 +21,7 @@ from typing import Any
 from .acceptance import AcceptanceContext, AcceptanceDecision, AcceptanceProof, AcceptanceResult
 from .control_plane import MissionAttempt, MissionOutcome, MissionState, MissionStatus
 from .core import EvidenceEnvelope as CoreEvidenceEnvelope
-from .core import ExecutionResult, ExecutionStatus, Mission
+from .core import ExecutionResult, ExecutionStatus, ExecutionUsage, Mission
 from .governance import (
     AcceptanceBudget,
     ApprovalRecord,
@@ -29,8 +29,14 @@ from .governance import (
     PolicyDecision,
     PolicyEffect,
 )
-from .mission_store import MissionAlreadyExists, MissionNotFound, MissionRecord, MissionRunContext
+from .mission_store import (
+    MissionAlreadyExists,
+    MissionNotFound,
+    MissionRecord,
+    MissionRunContext,
+)
 from .replan import FailureClass
+from .verification import VerificationSpec
 
 
 _SCHEMA_VERSION = 3
@@ -114,6 +120,10 @@ def _encode_execution(execution: ExecutionResult | None) -> dict[str, Any] | Non
         "output": _json_value(execution.output),
         "evidence": [_encode_core_evidence(item) for item in execution.evidence],
         "error": execution.error,
+        "usage": None if execution.usage is None else {
+            "tokens": execution.usage.tokens,
+            "money": execution.usage.money,
+        },
     }
 
 
@@ -133,6 +143,7 @@ def _decode_execution(data: Mapping[str, Any] | None) -> ExecutionResult | None:
         output=output,
         evidence=tuple(_decode_core_evidence(item) for item in evidence),
         error=str(data.get("error", "")),
+        usage=None if data.get("usage") is None else ExecutionUsage(**data["usage"]),
     )
 
 
@@ -234,6 +245,11 @@ def _encode_run_context(context: MissionRunContext | None) -> dict[str, Any] | N
         "acceptance_context": _encode_acceptance_context(context.acceptance_context),
         "execution_id_prefix": context.execution_id_prefix,
         "max_attempts": context.max_attempts,
+        "verification": None if context.verification is None else {
+            "command": list(context.verification.command),
+            "timeout_s": context.verification.timeout_s,
+            "cwd": context.verification.cwd,
+        },
     }
 
 
@@ -246,12 +262,18 @@ def _decode_run_context(data: Mapping[str, Any] | None) -> MissionRunContext | N
         str(policy_data["policy_bundle_id"]),
         str(policy_data.get("reason", "")),
     )
+    verification = data.get("verification")
     return MissionRunContext(
         policy,
         _decode_budget(data["budget"]),
         _decode_acceptance_context(data["acceptance_context"]),
         str(data["execution_id_prefix"]),
         int(data.get("max_attempts", 2)),
+        None if verification is None else VerificationSpec(
+            tuple(verification["command"]),
+            float(verification["timeout_s"]),
+            verification["cwd"],
+        ),
     )
 
 
@@ -306,6 +328,24 @@ def _decode_approval_record(data: Mapping[str, Any] | None) -> ApprovalRecord | 
         policy_bundle_id=str(data["policy_bundle_id"]),
         approver_id=str(data["approver_id"]),
         approved=bool(data["approved"]),
+    )
+
+
+def _encode_mission(mission: Mission) -> dict[str, Any]:
+    return {
+        "mission_id": mission.mission_id,
+        "objective": mission.objective,
+        "required_capabilities": sorted(mission.required_capabilities),
+        "task_family": mission.task_family,
+    }
+
+
+def _decode_mission(data: Mapping[str, Any]) -> Mission:
+    return Mission(
+        mission_id=str(data["mission_id"]),
+        objective=str(data["objective"]),
+        required_capabilities=frozenset(str(item) for item in data.get("required_capabilities", [])),
+        task_family=None if data.get("task_family") is None else str(data["task_family"]),
     )
 
 
@@ -365,12 +405,7 @@ def _record_to_json(record: MissionRecord) -> str:
     payload = {
         "schema_version": _SCHEMA_VERSION,
         "revision": record.revision,
-        "mission": {
-            "mission_id": record.mission.mission_id,
-            "objective": record.mission.objective,
-            "required_capabilities": sorted(record.mission.required_capabilities),
-            "task_family": record.mission.task_family,
-        },
+        "mission": _encode_mission(record.mission),
         "outcome": {
             "mission_id": outcome.mission_id,
             "orchestrator_id": outcome.orchestrator_id,
@@ -395,18 +430,8 @@ def _record_from_json(raw: str) -> MissionRecord:
         schema_version = int(payload.get("schema_version", -1))
         if schema_version not in _SUPPORTED_SCHEMA_VERSIONS:
             raise MissionStoreCorrupt("unsupported mission snapshot schema version")
-        mission_data = payload["mission"]
         outcome_data = payload["outcome"]
-        mission = Mission(
-            mission_id=str(mission_data["mission_id"]),
-            objective=str(mission_data["objective"]),
-            required_capabilities=frozenset(str(item) for item in mission_data.get("required_capabilities", [])),
-            task_family=(
-                None
-                if mission_data.get("task_family") is None
-                else str(mission_data["task_family"])
-            ),
-        )
+        mission = _decode_mission(payload["mission"])
         outcome = MissionOutcome(
             mission_id=str(outcome_data["mission_id"]),
             orchestrator_id=None if outcome_data.get("orchestrator_id") is None else str(outcome_data["orchestrator_id"]),
