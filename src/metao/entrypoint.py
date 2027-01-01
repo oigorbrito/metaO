@@ -12,6 +12,7 @@ from inspect import Parameter, signature
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 from typing import Any, Sequence, TextIO
 
@@ -30,6 +31,7 @@ from .cli import (
     load_factory_callable,
     main as mission_main,
     resolve_factory_spec,
+    database_error_view,
 )
 from .operator import MissionOperator
 from .observed_performance_store import (
@@ -701,6 +703,9 @@ def main(
         ValueError,
     ) as exc:
         _write_json({"error": type(exc).__name__, "message": str(exc)}, err)
+        return 2
+    except sqlite3.Error as exc:
+        _write_json(database_error_view(exc), err)
         return 2
 
 

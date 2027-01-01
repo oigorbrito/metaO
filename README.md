@@ -208,6 +208,8 @@ Python 3.13 or newer is required.
 
    For this committed quickstart configuration, `overall_status` should be `PASS` and `RUNTIME_CATALOG` should report `count=1`.
 
+   `metao doctor` exits with code 1 when any check fails, so scripts can rely on it. A missing factory (`NOT_CONFIGURED`) exits 0.
+
 5. **List the admitted runtime**:
 
    ```console
