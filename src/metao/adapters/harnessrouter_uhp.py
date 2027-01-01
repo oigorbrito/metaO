@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from hashlib import sha256
 import json
+from math import isfinite
 import time
 from threading import Lock
 from typing import Any, Callable, Mapping
@@ -35,12 +36,15 @@ from metao.core import (
     ExecutionRequest,
     ExecutionResult,
     ExecutionStatus,
+    ExecutionUsage,
     HealthReport,
     HealthStatus,
     OrchestratorDescriptor,
 )
 
 PROTOCOL_VERSION = "2026-09-12"
+# Consecutive failed polls tolerated before giving up on an accepted task.
+_MAX_POLL_FAILURES = 5
 _TERMINAL_STATES = frozenset({"completed", "failed", "incomplete", "cancelled"})
 
 Transport = Callable[[str, str, Any | None], Any]
@@ -107,7 +111,7 @@ def _capacity_observation_from_http_error(
             delay_s = float(raw) if raw is not None else -1.0
         except ValueError:
             delay_s = -1.0
-        if delay_s >= 0:
+        if isfinite(delay_s) and delay_s >= 0:
             recovery = CapacityRecovery(
                 recover_at_epoch=created_at_epoch + delay_s,
                 evidence_basis=RecoveryEvidenceBasis.PROVIDER_API,
@@ -272,6 +276,10 @@ class HarnessRouterUhpAdapter:
         orchestrator_id = self._descriptor.orchestrator_id
         state = str(response.get("status", ""))
         metadata = response.get("metadata") if isinstance(response.get("metadata"), Mapping) else {}
+        reported = response.get("usage")
+        usage = ExecutionUsage.from_total_tokens(
+            reported.get("total_tokens") if isinstance(reported, Mapping) else None
+        )
         output: dict[str, Any] = {
             "response_id": response.get("id"),
             "model": response.get("model"),
@@ -284,6 +292,7 @@ class HarnessRouterUhpAdapter:
                 return ExecutionResult(
                     execution_id, orchestrator_id, ExecutionStatus.FAILED,
                     output=output,
+                    usage=usage,
                     error=(
                         f"model substituted: requested {metadata.get('requested_model')!r}, "
                         f"served {response.get('model')!r}"
@@ -292,30 +301,57 @@ class HarnessRouterUhpAdapter:
             output["result"] = self._output_text(response)
             output["model_fallback"] = bool(metadata.get("model_fallback", False))
             return ExecutionResult(
-                execution_id, orchestrator_id, ExecutionStatus.SUCCEEDED, output=output
+                execution_id, orchestrator_id, ExecutionStatus.SUCCEEDED, output=output, usage=usage
             )
         if state == "cancelled":
-            return ExecutionResult(execution_id, orchestrator_id, ExecutionStatus.CANCELLED, output=output)
+            return ExecutionResult(
+                execution_id, orchestrator_id, ExecutionStatus.CANCELLED, output=output, usage=usage
+            )
         if state == "incomplete":
             reason = (response.get("incomplete_details") or {}).get("reason", "unknown")
             return ExecutionResult(
-                execution_id, orchestrator_id, ExecutionStatus.FAILED, output=output,
+                execution_id, orchestrator_id, ExecutionStatus.FAILED, output=output, usage=usage,
                 error=f"task incomplete: {reason}",
             )
         error = response.get("error") or {}
         message = error.get("message") if isinstance(error, Mapping) else None
         return ExecutionResult(
-            execution_id, orchestrator_id, ExecutionStatus.FAILED, output=output,
+            execution_id, orchestrator_id, ExecutionStatus.FAILED, output=output, usage=usage,
             error=message or f"task ended in state {state or '<empty>'}",
         )
 
     def _cancel_upstream(self, response_id: str) -> None:
         try:
             self._request("POST", f"/v1/responses/{response_id}/cancel")
-        except (HarnessRouterHttpError, OSError):
-            # Cancelling a terminal task succeeds by spec; any other failure is retried by
-            # the caller's next cancel or ends in the deadline path below.
+        except (HarnessRouterHttpError, OSError, ValueError):
+            # Best effort: the server may be unreachable. HarnessRouter's own task
+            # timeout is then what stops the remote work.
             pass
+
+    def _poll(self, response_id: str, deadline: float) -> Mapping[str, Any] | None:
+        """Return the terminal response, or None once the deadline has passed."""
+
+        failures = 0
+        while True:
+            try:
+                response = self._request("GET", f"/v1/responses/{response_id}")
+                failures = 0
+            except (HarnessRouterHttpError, OSError) as exc:
+                # The task keeps running on the server during a short outage.
+                transient = not isinstance(exc, HarnessRouterHttpError) or (
+                    exc.status_code == 429 or exc.status_code >= 500
+                )
+                failures += 1
+                if not transient or failures >= _MAX_POLL_FAILURES:
+                    raise
+            else:
+                if not isinstance(response, Mapping):
+                    raise RuntimeError("HarnessRouter returned a non-object response")
+                if str(response.get("status", "")) in _TERMINAL_STATES:
+                    return response
+            if self._clock() >= deadline:
+                return None
+            self._sleep(self._poll_interval_s)
 
     def execute(self, request: ExecutionRequest) -> ExecutionResult:
         execution_id = request.execution_id
@@ -324,35 +360,32 @@ class HarnessRouterUhpAdapter:
             if execution_id in self._cancelled:
                 return ExecutionResult(execution_id, orchestrator_id, ExecutionStatus.CANCELLED)
 
+        response_id: str | None = None
+        settled = False
         created_at = float(request.context.get("created_at_epoch", 0.0))
         try:
             accepted = self._request("POST", "/v1/responses", self._create_body(request))
-            response_id = accepted.get("id") if isinstance(accepted, Mapping) else None
-            if not isinstance(response_id, str) or not response_id:
+            accepted_id = accepted.get("id") if isinstance(accepted, Mapping) else None
+            if not isinstance(accepted_id, str) or not accepted_id:
                 return ExecutionResult(
                     execution_id, orchestrator_id, ExecutionStatus.FAILED,
                     error="HarnessRouter accepted the task without a response id",
                 )
+            response_id = accepted_id
             with self._lock:
                 self._responses[execution_id] = response_id
                 cancel_now = execution_id in self._cancelled
             if cancel_now:
                 self._cancel_upstream(response_id)
 
-            deadline = self._clock() + self._max_wait_s
-            while True:
-                response = self._request("GET", f"/v1/responses/{response_id}")
-                if not isinstance(response, Mapping):
-                    raise RuntimeError("HarnessRouter returned a non-object response")
-                if str(response.get("status", "")) in _TERMINAL_STATES:
-                    return self._result_for(execution_id, response)
-                if self._clock() >= deadline:
-                    self._cancel_upstream(response_id)
-                    return ExecutionResult(
-                        execution_id, orchestrator_id, ExecutionStatus.FAILED,
-                        error=f"no terminal state after {self._max_wait_s:g}s; cancel requested",
-                    )
-                self._sleep(self._poll_interval_s)
+            response = self._poll(response_id, self._clock() + self._max_wait_s)
+            if response is None:
+                return ExecutionResult(
+                    execution_id, orchestrator_id, ExecutionStatus.FAILED,
+                    error=f"no terminal state after {self._max_wait_s:g}s; cancel requested",
+                )
+            settled = True
+            return self._result_for(execution_id, response)
         except HarnessRouterHttpError as exc:
             return ExecutionResult(
                 execution_id, orchestrator_id, ExecutionStatus.FAILED,
@@ -376,6 +409,9 @@ class HarnessRouterUhpAdapter:
         finally:
             with self._lock:
                 self._responses.pop(execution_id, None)
+            if response_id is not None and not settled:
+                # metaO may now start another executor: do not leave this one working.
+                self._cancel_upstream(response_id)
 
     def cancel(self, execution_id: str) -> None:
         with self._lock:
