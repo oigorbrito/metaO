@@ -9,24 +9,8 @@ import scripts.repository_convergence_classifier as classifier
 
 
 ROOT = Path(__file__).resolve().parents[2]
-FIXTURE_PATH = (
-    ROOT
-    / "experiments"
-    / "rust-chassis-a"
-    / "metao-contracts"
-    / "tests"
-    / "fixtures"
-    / "repository_convergence_cases.v1.json"
-)
-AUTHORITY_PATH = (
-    ROOT
-    / "experiments"
-    / "rust-chassis-a"
-    / "metao-contracts"
-    / "tests"
-    / "fixtures"
-    / "repository_convergence_authority_facts.v1.json"
-)
+FIXTURE_PATH = ROOT / "tests" / "golden" / "repository_convergence_cases.v1.json"
+AUTHORITY_PATH = ROOT / "tests" / "golden" / "repository_convergence_authority_facts.v1.json"
 
 
 class RepositoryConvergenceClassifierTests(unittest.TestCase):

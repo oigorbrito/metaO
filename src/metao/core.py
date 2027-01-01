@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import StrEnum
+from math import isfinite
 from types import MappingProxyType
 from typing import Any, Callable, Mapping, Protocol, runtime_checkable
 
@@ -122,6 +123,30 @@ class EvidenceEnvelope:
 
 
 @dataclass(frozen=True, slots=True)
+class ExecutionUsage:
+    """Consumption reported by the runtime; ``None`` means it was not reported."""
+
+    tokens: int | None = None
+    money: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.tokens is not None and (
+            isinstance(self.tokens, bool) or not isinstance(self.tokens, int) or self.tokens < 0
+        ):
+            raise ValueError("token usage must be a non-negative integer")
+        if self.money is not None and (not isfinite(self.money) or self.money < 0):
+            raise ValueError("money usage must be finite and non-negative")
+
+    @classmethod
+    def from_total_tokens(cls, value: object) -> "ExecutionUsage | None":
+        """Build usage from a provider's token total, ignoring unusable values."""
+
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            return None
+        return cls(tokens=value)
+
+
+@dataclass(frozen=True, slots=True)
 class ExecutionResult:
     execution_id: str
     orchestrator_id: str
@@ -130,6 +155,7 @@ class ExecutionResult:
     evidence: tuple[EvidenceEnvelope, ...] = ()
     error: str = ""
     capacity_observation: CapacityObservation | None = None
+    usage: ExecutionUsage | None = None
 
     def __post_init__(self) -> None:
         if not self.execution_id or not self.orchestrator_id:

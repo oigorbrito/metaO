@@ -342,6 +342,7 @@ class DeterministicRuntimeFeedbackV1Tests(unittest.TestCase):
                                 "wall_time_limit_s": 60,
                                 "verifier_attempt_limit": 5,
                             },
+                            "verification": {"command": ["{python}", "-c", "pass"]},
                             "acceptance_context": {
                                 "subject_id": "subject-wu05",
                                 "subject_state_id": "state-wu05",

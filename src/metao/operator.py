@@ -17,6 +17,7 @@ from metao.catalog import OrchestratorCatalog
 from metao.control_plane import (
     AttemptExecutionContext,
     EvidenceNormalizer,
+    MissionAttempt,
     MissionOutcome,
     MissionState,
     SelectionPolicy,
@@ -42,12 +43,19 @@ from metao.governance import (
 )
 from metao.mission_store import (
     MissionAlreadyExists,
+    MissionInterrupted,
     MissionNotFound,
     MissionRecord,
     MissionRunContext,
     MissionStorePort,
 )
+from metao.replan import FailureClass
+from metao.run_journal import ActiveRun, RunJournal
 from metao.strategy import OrchestratorPoolState, select_orchestrator
+from metao.verification import CommandVerifier, VerificationSpec
+
+
+INTERRUPTED_REASON = "execution_interrupted"
 
 
 def run(port: DurableExecutionPort, spec: DurableExecutionSpec) -> str:
@@ -99,6 +107,10 @@ class MissionNotCancellable(MissionCancellationError):
     pass
 
 
+class MissionNotRecoverable(RuntimeError):
+    pass
+
+
 class MissionOperator:
     """Configured synchronous mission facade backed by a MissionStorePort.
 
@@ -129,6 +141,7 @@ class MissionOperator:
         self._normalizers = dict(normalizers or {})
         self._store = store
         self._selection_policy = selection_policy
+        self._journal = RunJournal(store)
         self._execution_handles: ExecutionHandleStorePort | None = None
         self._cancel_poll_interval_s = 0.05
         self._watchers: dict[str, tuple[Event, Thread]] = {}
@@ -316,15 +329,30 @@ class MissionOperator:
             execution_status=execution.status,
         )
 
-    def _execution_kwargs(self, mission_id: str) -> dict[str, object]:
-        if self._execution_handles is None:
-            return {}
+    def _execution_kwargs(self, context: MissionRunContext, mission_id: str, run: ActiveRun) -> dict[str, object]:
+        """Settings every execution path shares, so run and resume cannot diverge."""
+
+        def attempt_started(attempt: AttemptExecutionContext) -> None:
+            run.attempt_started()
+            self._attempt_started(attempt)
+
         return {
+            "selection_policy": self._selection_policy,
+            "verifier": None if context.verification is None else CommandVerifier(context.verification),
             "cancellation_requested": lambda: self._cancel_requested(mission_id),
-            "on_attempt_started": self._attempt_started,
+            "on_attempt_started": attempt_started,
             "on_attempt_finished": self._attempt_finished,
             "on_external_execution_observed": self._external_execution_observed,
         }
+
+    def ensure_startable(self, mission_id: str) -> None:
+        """Raise when the mission id already has a record, a run or a handle."""
+
+        if self._store.contains(mission_id):
+            raise MissionAlreadyExists(mission_id)
+        self._journal.assert_startable(mission_id)
+        if self._handle_or_none(mission_id) is not None:
+            raise MissionAlreadyExists(mission_id)
 
     def run(
         self,
@@ -336,58 +364,52 @@ class MissionOperator:
         execution_id_prefix: str | None = None,
         now_epoch: float = 0.0,
         max_attempts: int = 2,
+        verification: VerificationSpec | None = None,
     ) -> MissionOutcome:
         """Execute and atomically register one canonical mission outcome."""
-        if self._store.contains(mission.mission_id):
-            raise MissionAlreadyExists(mission.mission_id)
-        if self._execution_handles is not None:
-            try:
-                self._execution_handles.get(mission.mission_id)
-            except ActiveExecutionNotFound:
-                pass
-            else:
-                raise MissionAlreadyExists(mission.mission_id)
+        self.ensure_startable(mission.mission_id)
 
         prefix = execution_id_prefix or f"{mission.mission_id}-exec"
-        run_context = MissionRunContext(policy, budget, acceptance_context, prefix, max_attempts)
-        pools, normalizers = self._routing_inputs()
-        outcome = execute_mission(
-            mission=mission,
-            registry=self._registry,
-            pools=pools,
-            normalizers=normalizers,
-            policy=policy,
-            budget=budget,
-            acceptance_context=acceptance_context,
-            execution_id_prefix=prefix,
-            now_epoch=now_epoch,
-            max_attempts=max_attempts,
-            selection_policy=self._selection_policy,
-            **self._execution_kwargs(mission.mission_id),
-        )
-        outcome = self._promote_replan_escalation(mission, outcome)
-
-        approval_request = None
-        if outcome.state is not None and outcome.state.status is MissionStatus.WAITING_APPROVAL:
-            escalation = bool(outcome.state.attempts) and "replan_limit_reached" in outcome.acceptance.reasons
-            approval_request = require_human(
-                approval_id=f"{mission.mission_id}:approval:1",
-                mission_id=mission.mission_id,
-                execution_id=f"{prefix}-approval",
-                subject_state_id=acceptance_context.subject_state_id,
-                policy_bundle_id=policy.policy_bundle_id,
-                reason="replan_limit_reached" if escalation else (policy.reason or "human_approval_required"),
+        run_context = MissionRunContext(policy, budget, acceptance_context, prefix, max_attempts, verification)
+        with self._journal.track(mission, run_context, budget) as run:
+            pools, normalizers = self._routing_inputs()
+            outcome = execute_mission(
+                mission=mission,
+                registry=self._registry,
+                pools=pools,
+                normalizers=normalizers,
+                policy=policy,
+                budget=budget,
+                acceptance_context=acceptance_context,
+                execution_id_prefix=prefix,
+                now_epoch=now_epoch,
+                max_attempts=max_attempts,
+                on_progress=run.progress,
+                **self._execution_kwargs(run_context, mission.mission_id, run),
             )
+            outcome = self._promote_replan_escalation(mission, outcome)
 
-        self._store.create(
-            MissionRecord(
-                mission,
-                outcome,
-                run_context=run_context,
-                approval_request=approval_request,
+            approval_request = None
+            if outcome.state is not None and outcome.state.status is MissionStatus.WAITING_APPROVAL:
+                escalation = bool(outcome.state.attempts) and "replan_limit_reached" in outcome.acceptance.reasons
+                approval_request = require_human(
+                    approval_id=f"{mission.mission_id}:approval:1",
+                    mission_id=mission.mission_id,
+                    execution_id=f"{prefix}-approval",
+                    subject_state_id=acceptance_context.subject_state_id,
+                    policy_bundle_id=policy.policy_bundle_id,
+                    reason="replan_limit_reached" if escalation else (policy.reason or "human_approval_required"),
+                )
+
+            self._store.create(
+                MissionRecord(
+                    mission,
+                    outcome,
+                    run_context=run_context,
+                    approval_request=approval_request,
+                )
             )
-        )
-        return outcome
+            return outcome
 
     def approve(self, mission_id: str, *, approver_id: str, approved: bool = True) -> MissionRecord:
         """Record one bound, durable human decision for a waiting mission."""
@@ -442,9 +464,16 @@ class MissionOperator:
 
         context = current.run_context
         prior_state = current.outcome.state
+        # Approval after an interruption allows the same executor again, because
+        # it did not fail: the metaO process did.
+        interrupted = self._interrupted_executors(current.outcome)
         remaining = self._remaining_routable_pools(
             current.mission,
-            current.outcome.attempted_orchestrators,
+            tuple(
+                item
+                for item in current.outcome.attempted_orchestrators
+                if item not in interrupted
+            ),
         )
         if not remaining:
             acceptance = AcceptanceResult(
@@ -463,53 +492,56 @@ class MissionOperator:
             return outcome
 
         _, normalizers = self._routing_inputs()
-        next_attempt = len(prior_state.attempts) + 1
-        continued = execute_mission_once(
-            mission=current.mission,
-            registry=self._registry,
-            pools=remaining,
-            normalizers=normalizers,
-            policy=resumed_policy,
-            budget=current.outcome.budget,
-            acceptance_context=context.acceptance_context,
-            execution_id=f"{context.execution_id_prefix}-{next_attempt}",
-            now_epoch=now_epoch,
-            attempt_number=next_attempt,
-            selection_policy=self._selection_policy,
-            **self._execution_kwargs(current.mission_id),
-        )
-        assert continued.state is not None
-
-        attempted = list(current.outcome.attempted_orchestrators)
-        for orchestrator_id in continued.attempted_orchestrators:
-            if orchestrator_id not in attempted:
-                attempted.append(orchestrator_id)
-
-        combined_state = MissionState(
-            current.mission_id,
-            continued.state.status,
-            prior_state.attempts + continued.state.attempts,
-            prior_state.history + continued.state.history[1:],
-        )
-        acceptance = continued.acceptance
-        if acceptance.decision is not AcceptanceDecision.ACCEPT:
-            acceptance = AcceptanceResult(
-                acceptance.decision,
-                acceptance.reasons + ("approved_escalation_attempt_exhausted",),
-                acceptance.proof,
+        next_attempt = max(item.attempt_number for item in prior_state.attempts) + 1
+        with self._journal.track(current.mission, context, current.outcome.budget) as run:
+            continued = execute_mission_once(
+                mission=current.mission,
+                registry=self._registry,
+                pools=remaining,
+                normalizers=normalizers,
+                policy=resumed_policy,
+                budget=current.outcome.budget,
+                acceptance_context=context.acceptance_context,
+                execution_id=f"{context.execution_id_prefix}-{next_attempt}",
+                now_epoch=now_epoch,
+                attempt_number=next_attempt,
+                **self._execution_kwargs(context, current.mission_id, run),
             )
-        outcome = replace(
-            continued,
-            acceptance=acceptance,
-            attempted_orchestrators=tuple(attempted),
-            state=combined_state,
-        )
-        self._store.replace(replace(current, outcome=outcome))
-        return outcome
+            assert continued.state is not None
+
+            attempted = list(current.outcome.attempted_orchestrators)
+            for orchestrator_id in continued.attempted_orchestrators:
+                if orchestrator_id not in attempted:
+                    attempted.append(orchestrator_id)
+
+            combined_state = MissionState(
+                current.mission_id,
+                continued.state.status,
+                prior_state.attempts + continued.state.attempts,
+                prior_state.history + continued.state.history[1:],
+            )
+            acceptance = continued.acceptance
+            if acceptance.decision is not AcceptanceDecision.ACCEPT:
+                acceptance = AcceptanceResult(
+                    acceptance.decision,
+                    acceptance.reasons + ("approved_escalation_attempt_exhausted",),
+                    acceptance.proof,
+                )
+            outcome = replace(
+                continued,
+                acceptance=acceptance,
+                attempted_orchestrators=tuple(attempted),
+                state=combined_state,
+            )
+            run.assert_owner()
+            self._store.replace(replace(current, outcome=outcome))
+            return outcome
 
     def resume(self, mission_id: str, *, now_epoch: float = 0.0) -> MissionOutcome:
         """Resume an approved mission using its persisted original run context."""
         current = self._store.get(mission_id)
+        if self._journal.interrupted(mission_id) is not None:
+            raise MissionInterrupted(mission_id)
         if current.status is not MissionStatus.WAITING_APPROVAL or current.approval_request is None:
             raise MissionNotWaitingApproval(mission_id)
         if current.approval_record is None or not current.approval_record.approved:
@@ -528,7 +560,10 @@ class MissionOperator:
         )
 
         if current.outcome.state.attempts:
-            if not self._is_replan_limit_outcome(current.outcome):
+            if not (
+                self._is_replan_limit_outcome(current.outcome)
+                or INTERRUPTED_REASON in current.outcome.acceptance.reasons
+            ):
                 raise MissionApprovalError("runtime-attempt approval is not a recognized replan escalation")
             return self._resume_replan_escalation(
                 current,
@@ -536,30 +571,144 @@ class MissionOperator:
                 now_epoch=now_epoch,
             )
 
-        pools, normalizers = self._routing_inputs()
-        outcome = execute_mission(
-            mission=current.mission,
-            registry=self._registry,
-            pools=pools,
-            normalizers=normalizers,
-            policy=resumed_policy,
-            budget=context.budget,
-            acceptance_context=context.acceptance_context,
-            execution_id_prefix=context.execution_id_prefix,
-            now_epoch=now_epoch,
-            max_attempts=context.max_attempts,
-            **self._execution_kwargs(mission_id),
+        with self._journal.track(current.mission, context, context.budget) as run:
+            pools, normalizers = self._routing_inputs()
+            outcome = execute_mission(
+                mission=current.mission,
+                registry=self._registry,
+                pools=pools,
+                normalizers=normalizers,
+                policy=resumed_policy,
+                budget=context.budget,
+                acceptance_context=context.acceptance_context,
+                execution_id_prefix=context.execution_id_prefix,
+                now_epoch=now_epoch,
+                max_attempts=context.max_attempts,
+                on_progress=run.progress,
+                **self._execution_kwargs(context, mission_id, run),
+            )
+            assert outcome.state is not None
+            combined_state = MissionState(
+                mission_id,
+                outcome.state.status,
+                outcome.state.attempts,
+                current.outcome.state.history + outcome.state.history[1:],
+            )
+            outcome = replace(outcome, state=combined_state)
+            run.assert_owner()
+            self._store.replace(replace(current, outcome=outcome))
+            return outcome
+
+    @staticmethod
+    def _interrupted_executors(outcome: MissionOutcome) -> frozenset[str]:
+        if outcome.state is None or INTERRUPTED_REASON not in outcome.acceptance.reasons:
+            return frozenset()
+        return frozenset(
+            item.orchestrator_id
+            for item in outcome.state.attempts
+            if INTERRUPTED_REASON in item.reasons
+            or item.acceptance_decision is AcceptanceDecision.ACCEPT
         )
-        assert outcome.state is not None
-        combined_state = MissionState(
+
+    def recover(self, mission_id: str, *, stale_after_s: float | None = None) -> MissionRecord:
+        """Turn an interrupted run into a mission waiting for a human decision.
+
+        The interrupted attempt may have caused external effects, so it is never
+        repeated here. ``approve`` and ``resume`` start one new attempt; denying
+        or cancelling ends the mission.
+        """
+
+        try:
+            previous = self._store.get(mission_id)
+        except MissionNotFound:
+            previous = None
+        intent = self._journal.interrupted(mission_id, stale_after_s=stale_after_s)
+        if intent is None:
+            if self._store.get_run_intent(mission_id) is not None:
+                raise MissionNotRecoverable(f"mission is still running: {mission_id}")
+            if previous is None:
+                raise MissionNotFound(mission_id)
+            raise MissionNotRecoverable(f"mission was not interrupted: {mission_id}")
+
+        attempts = intent.attempts
+        history = (MissionStatus.CREATED, MissionStatus.PLANNING)
+        attempted: tuple[str, ...] = ()
+        if previous is not None:
+            assert previous.outcome.state is not None
+            attempts = previous.outcome.state.attempts + attempts
+            history = previous.outcome.state.history
+            attempted = previous.outcome.attempted_orchestrators
+
+        budget = intent.budget
+        cancelled = False
+        handle = self._handle_or_none(mission_id)
+        if handle is not None and handle.execution_id not in {item.execution_id for item in attempts}:
+            cancelled = handle.cancel_requested
+            ended_at_epoch = handle.ended_at_epoch or max(
+                intent.heartbeat_at_epoch, handle.started_at_epoch
+            )
+            budget, _ = budget.charge(
+                money=handle.cost, wall_time_s=ended_at_epoch - handle.started_at_epoch
+            )
+            attempts += (
+                MissionAttempt(
+                    handle.attempt_number,
+                    handle.execution_id,
+                    handle.orchestrator_id,
+                    handle.execution_status,
+                    AcceptanceDecision.BLOCK,
+                    (INTERRUPTED_REASON,),
+                    started_at_epoch=handle.started_at_epoch,
+                    ended_at_epoch=ended_at_epoch,
+                    failure_class=FailureClass.RUNTIME,
+                    cost=handle.cost,
+                ),
+            )
+            history += (MissionStatus.SELECTING, MissionStatus.RUNNING)
+        for item in attempts:
+            if item.orchestrator_id not in attempted:
+                attempted += (item.orchestrator_id,)
+
+        status = MissionStatus.CANCELLED if cancelled else MissionStatus.WAITING_APPROVAL
+        acceptance = (
+            AcceptanceResult(AcceptanceDecision.BLOCK, (INTERRUPTED_REASON, "operator_cancelled"))
+            if cancelled
+            else AcceptanceResult(AcceptanceDecision.REQUIRE_HUMAN, (INTERRUPTED_REASON,))
+        )
+        outcome = MissionOutcome(
             mission_id,
-            outcome.state.status,
-            outcome.state.attempts,
-            current.outcome.state.history + outcome.state.history[1:],
+            attempts[-1].orchestrator_id if attempts else None,
+            None,
+            acceptance,
+            budget,
+            attempted,
+            MissionState(mission_id, status, attempts, history + (status,)),
         )
-        outcome = replace(outcome, state=combined_state)
-        self._store.replace(replace(current, outcome=outcome))
-        return outcome
+        context = intent.run_context
+        sequence = 1
+        if previous is not None and previous.approval_request is not None:
+            sequence = int(previous.approval_request.approval_id.rsplit(":", 1)[1]) + 1
+        request = None if cancelled else require_human(
+            approval_id=f"{mission_id}:approval:{sequence}",
+            mission_id=mission_id,
+            execution_id=f"{context.execution_id_prefix}-approval",
+            subject_state_id=context.acceptance_context.subject_state_id,
+            policy_bundle_id=context.policy.policy_bundle_id,
+            reason=INTERRUPTED_REASON,
+        )
+        record = MissionRecord(intent.mission, outcome, run_context=context, approval_request=request)
+        if previous is not None:
+            return self._store.replace(record)
+        self._store.create(record)
+        return self._store.get(mission_id)
+
+    def _handle_or_none(self, mission_id: str) -> ActiveExecutionHandle | None:
+        if self._execution_handles is None:
+            return None
+        try:
+            return self._execution_handles.get(mission_id)
+        except ActiveExecutionNotFound:
+            return None
 
     def cancel(self, mission_id: str) -> ActiveExecutionHandle | MissionRecord:
         """Request cancellation and delegate it only from the executing owner.
@@ -569,6 +718,10 @@ class MissionOperator:
         CLI process can call a fresh runtime instance as best effort but leaves
         the durable flag open for the executing process to confirm delegation.
         """
+        if self._journal.interrupted(mission_id) is not None:
+            recovered = self.recover(mission_id)
+            if recovered.status is MissionStatus.CANCELLED:
+                return recovered
         try:
             current = self._store.get(mission_id)
         except MissionNotFound:
@@ -663,5 +816,6 @@ __all__ = [
     "MissionCancellationError",
     "MissionCancellationUnavailable",
     "MissionNotCancellable",
+    "MissionNotRecoverable",
     "MissionOperator",
 ]

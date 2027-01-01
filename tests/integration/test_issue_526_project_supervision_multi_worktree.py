@@ -274,7 +274,7 @@ class Issue526ProjectSupervisionMultiWorktreeTests(unittest.TestCase):
             kinds = tuple(event.kind for event in result.trace)
             self.assertEqual(kinds.count(ProjectTraceKind.HANDED_OFF), 2)
             self.assertIn(ProjectTraceKind.FAILED_CAPACITY, kinds)
-            self.assertEqual(kinds[-1], ProjectTraceKind.PROJECT_ACCEPTED)
+            self.assertEqual(kinds[-1], ProjectTraceKind.PROJECT_UNVERIFIED)
 
             self.assertEqual(executor_c.requests[0].context["repository_state_id"], initial_head)
             prepare_head = executor_a.requests[1].context["repository_state_id"]

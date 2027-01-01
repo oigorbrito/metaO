@@ -72,9 +72,9 @@ This closes the initialization/onboarding obligation. Current hosted workflow in
 - WHAT_MUST_REMAIN_OPEN: external CI blocker.
 - EXTERNAL_BLOCKERS: hosted GitHub Actions, unavailable external evidence files.
 
-## Block B - Collective Rust integration and wiring
+## Block B - Integration and wiring
 
-- OBJECTIVE: keep the Rust-native product direction coherent while preserving current repository reality.
+- OBJECTIVE: keep integration and wiring coherent. The Rust direction was dropped by `docs/ADR-2027-01-01-PYTHON-ONLY.md`.
 - ISSUES: #228, #271, #90, #91.
 - PRS: canonical integration and parity PRs.
 - DEPENDENCIES: architecture baseline and acceptance contract.

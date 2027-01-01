@@ -17,6 +17,14 @@
     "wall_time_limit_s": 60.0,
     "verifier_attempt_limit": 3
   },
+  "verification": {
+    "command": [
+      "{python}",
+      "-m",
+      "metao.quickstart_verifier"
+    ],
+    "timeout_s": 30
+  },
   "acceptance_context": {
     "subject_id": "quickstart-subject",
     "subject_state_id": "quickstart-state",
@@ -26,7 +34,7 @@
       "execution_result"
     ],
     "trusted_verifiers": [
-      "adapter-observer"
+      "metao-command-verifier"
     ],
     "trusted_provenance_roots": [],
     "authorized_authorities": [

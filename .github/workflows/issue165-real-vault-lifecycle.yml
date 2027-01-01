@@ -8,8 +8,6 @@ on:
       - 'scripts/run_issue_165_real_vault_lifecycle.py'
       - 'scripts/validate_scientific_validation_matrix.py'
       - 'docs/scientific-validation-matrix.json'
-      - 'experiments/rust-chassis-a/metao-contracts/src/credential_lease.rs'
-      - 'experiments/rust-chassis-a/metao-contracts/tests/credential_lease_tests.rs'
   workflow_dispatch:
 
 permissions:
@@ -24,7 +22,6 @@ jobs:
       VAULT_ADDR: 'http://127.0.0.1:8200'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
 
       - name: Install pinned Vault binary
         run: |
@@ -74,10 +71,6 @@ jobs:
         run: |
           python scripts/validate_scientific_validation_matrix.py \
             --receipt .artifacts/issue-165-scientific-receipt.json
-
-      - name: Validate provider-neutral credential lease contract
-        working-directory: experiments/rust-chassis-a
-        run: cargo test -p metao-contracts --test credential_lease_tests --verbose
 
       - name: Enforce secret-free persisted evidence
         run: |
