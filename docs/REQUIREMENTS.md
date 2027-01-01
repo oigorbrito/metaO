@@ -72,5 +72,4 @@ metaO provides a control plane for selecting, governing, supervising, and indepe
 ## Deferred / future capabilities
 
 - broader runtime diversity beyond current supported set;
-- external hosted CI recovery;
-- parity proofs for the Rust-native future product direction where not yet established.
+- external hosted CI recovery.

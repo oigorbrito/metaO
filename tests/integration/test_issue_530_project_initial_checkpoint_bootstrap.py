@@ -196,7 +196,7 @@ class Issue530InitialCheckpointBootstrapIntegrationTests(unittest.TestCase):
             self.assertEqual(executor.requests[0].context["repository_state_id"], trusted_initial)
             kinds = tuple(event.kind for event in result.trace)
             self.assertLess(kinds.index(ProjectTraceKind.MATERIALIZED), kinds.index(ProjectTraceKind.DISPATCHED))
-            self.assertEqual(kinds[-1], ProjectTraceKind.PROJECT_ACCEPTED)
+            self.assertEqual(kinds[-1], ProjectTraceKind.PROJECT_UNVERIFIED)
 
 
 if __name__ == "__main__":

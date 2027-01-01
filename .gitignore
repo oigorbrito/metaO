@@ -28,12 +28,8 @@ venv/
 # CI / Test virtual environments
 .venv-ci/
 
-# Cargo build output
-**/target/
-
 # Specific local artifacts
 /gate0-local-before-manual-test.patch
 /issues.json
 /open_issues.json
 /final-language-tiebreak.json
-experiments/rust-chassis-a/target/
