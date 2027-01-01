@@ -44,8 +44,7 @@ Current repository surface:
 ## Architecture status
 
 - Frozen structure: yes.
-- Product direction: Rust-native.
-- Current executable repository: Python.
+- Implementation: Python only. See `docs/ADR-2027-01-01-PYTHON-ONLY.md`.
 - Architecture change required for additional framework support: no, if the adapter boundary is respected.
 
 ## Explicit non-goals

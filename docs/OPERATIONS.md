@@ -60,7 +60,7 @@ This evidence is local operational evidence for the integrated initialization pa
 
 - hosted GitHub Actions remains externally blocked before configured steps on the historical release path under #71;
 - exact release-evidence JSON revalidation depends on the external file being available;
-- artifacts under `.smag/` and `experiments/rust-chassis-a/target/` are local workspace residue and not canonical evidence.
+- artifacts under `.smag/` are local workspace residue and not canonical evidence.
 
 The #71 hosted-runner blocker is independent from the initialization result above: `LOCAL_INITIALIZATION_E2E_PASS != HOSTED_CI_PASS`.
 
