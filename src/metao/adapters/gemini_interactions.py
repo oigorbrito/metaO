@@ -27,6 +27,7 @@ from metao.core import (
     ExecutionRequest,
     ExecutionResult,
     ExecutionStatus,
+    ExecutionUsage,
     HealthReport,
     HealthStatus,
     OrchestratorDescriptor,
@@ -405,12 +406,17 @@ class GeminiInteractionsOrchestratorAdapter:
             "result": _extract_text(interaction),
             "interaction": dict(interaction),
         }
+        reported = interaction.get("usage")
+        usage = ExecutionUsage.from_total_tokens(
+            reported.get("total_tokens") if isinstance(reported, Mapping) else None
+        )
         if status == "completed":
             return ExecutionResult(
                 request.execution_id,
                 self.descriptor.orchestrator_id,
                 ExecutionStatus.SUCCEEDED,
                 output=output,
+                usage=usage,
             )
         if status == "cancelled":
             return ExecutionResult(
@@ -418,6 +424,7 @@ class GeminiInteractionsOrchestratorAdapter:
                 self.descriptor.orchestrator_id,
                 ExecutionStatus.CANCELLED,
                 output=output,
+                usage=usage,
             )
         if status in {"failed", "incomplete", "requires_action", "budget_exceeded"}:
             return ExecutionResult(
@@ -425,6 +432,7 @@ class GeminiInteractionsOrchestratorAdapter:
                 self.descriptor.orchestrator_id,
                 ExecutionStatus.FAILED,
                 output=output,
+                usage=usage,
                 error=f"Gemini interaction ended with status: {status}",
             )
         return ExecutionResult(
@@ -432,6 +440,7 @@ class GeminiInteractionsOrchestratorAdapter:
             self.descriptor.orchestrator_id,
             ExecutionStatus.FAILED,
             output=output,
+            usage=usage,
             error=f"unsupported Gemini interaction status: {status or '<empty>'}",
         )
 

@@ -70,6 +70,7 @@ class OperatorUXDoctorTests(unittest.TestCase):
                 "wall_time_limit_s": 1,
                 "verifier_attempt_limit": 1,
             },
+            "verification": {"command": ["{python}", "-c", "pass"]},
             "acceptance_context": {
                 "subject_id": "subject",
                 "subject_state_id": "state",
@@ -121,7 +122,7 @@ class OperatorUXDoctorTests(unittest.TestCase):
     def test_t05_factory_construction_failure_preserves_real_cause(self) -> None:
         factory_spec = f"{__name__}:failing_operator_factory"
         code, out, err = self.run_cli("doctor", "--factory", factory_spec)
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 1)
         self.assertEqual(err, "")
         data = json.loads(out)
         checks = self.checks_by_name(data)
@@ -133,7 +134,7 @@ class OperatorUXDoctorTests(unittest.TestCase):
 
     def test_t06_malformed_factory_syntax_fails_clearly(self) -> None:
         code, out, err = self.run_cli("doctor", "--factory", "bad_syntax")
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 1)
         self.assertEqual(err, "")
         data = json.loads(out)
         import_check = self.checks_by_name(data)["FACTORY_IMPORT"]
@@ -142,7 +143,7 @@ class OperatorUXDoctorTests(unittest.TestCase):
 
     def test_t07_module_import_failure(self) -> None:
         code, out, err = self.run_cli("doctor", "--factory", "does_not_exist:func")
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 1)
         self.assertEqual(err, "")
         data = json.loads(out)
         import_check = self.checks_by_name(data)["FACTORY_IMPORT"]
@@ -166,7 +167,7 @@ class OperatorUXDoctorTests(unittest.TestCase):
             db_path = Path(tmp) / "directory-used-as-db-path"
             db_path.mkdir()
             code, out, err = self.run_cli("--db", str(db_path), "doctor")
-            self.assertEqual(code, 0)
+            self.assertEqual(code, 1)
             self.assertEqual(err, "")
             data = json.loads(out)
             checks = self.checks_by_name(data)
@@ -214,6 +215,7 @@ class OperatorUXDoctorTests(unittest.TestCase):
                 "wall_time_limit_s": 1,
                 "verifier_attempt_limit": 1,
             },
+            "verification": {"command": ["{python}", "-c", "pass"]},
             "acceptance_context": {
                 "subject_id": "subject",
                 "subject_state_id": "state",
