@@ -1,4 +1,4 @@
-"""Real ``metao`` processes: verification and budget."""
+"""Real ``metao`` processes: verification, budget and crash recovery."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -92,6 +93,23 @@ class OperatorCliTests(unittest.TestCase):
         path = self.root / "calls.txt"
         return len(path.read_text().splitlines()) if path.exists() else 0
 
+    def _kill_during_run(self) -> None:
+        """SIGKILL the real process while the runtime is executing."""
+
+        process = subprocess.Popen(
+            self._command("run", self._mission()), cwd=self.root,
+            env={**self.env, "RUNTIME_SLEEP": "60"},
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        deadline = time.monotonic() + 30
+        while self._calls() == 0:
+            self.assertLess(time.monotonic(), deadline, "runtime was never dispatched")
+            time.sleep(0.05)
+        process.kill()
+        process.wait()
+
     def test_result_that_fails_verification_is_not_accepted(self) -> None:
         self._metao("run", self._mission(), RUNTIME_PASSED="0")
         record = self._metao("inspect", "m")
@@ -123,6 +141,39 @@ class OperatorCliTests(unittest.TestCase):
         record = self._metao("inspect", "m")
         self.assertEqual(record["status"], "BLOCKED")
         self.assertIn("budget_exhausted:wall_time", record["acceptance"]["reasons"])
+
+    def test_killed_mission_is_recovered_only_through_approval(self) -> None:
+        self._kill_during_run()
+        # A fresh heartbeat means the owner may be alive, so recovery must refuse.
+        refused = self._metao("recover", "m", code=2)
+        self.assertEqual(refused["error"], "MissionNotRecoverable")
+
+        self._metao("run", self._mission(), code=2)
+        kinds = [event["kind"] for event in self._metao("events", "m")]
+        self.assertEqual(kinds.count("MISSION_CREATED"), 1)
+
+        recovered = self._metao("recover", "m", "--stale-after-s", "0")
+        self.assertEqual(recovered["status"], "WAITING_APPROVAL")
+        self.assertEqual(self._calls(), 1)
+        self._metao("resume", "m", code=2)
+
+        self._metao("approve", "m", "--approver", "human")
+        self._metao("resume", "m")
+        record = self._metao("inspect", "m")
+        self.assertEqual(record["status"], "ACCEPTED")
+        self.assertEqual(self._calls(), 2)
+        self.assertEqual(
+            [(item["execution_id"], item["acceptance_decision"]) for item in record["attempts"]],
+            [("m-exec-1", "BLOCK"), ("m-exec-2", "ACCEPT")],
+        )
+        # Both attempts are paid for: a crash does not refund the budget.
+        self.assertEqual(record["budget"]["money_used"], 1.0)
+
+    def test_killed_mission_can_be_ended(self) -> None:
+        self._kill_during_run()
+        self._metao("recover", "m", "--stale-after-s", "0")
+        self.assertEqual(self._metao("cancel", "m")["status"], "CANCELLED")
+        self.assertEqual(self._calls(), 1)
 
 
 if __name__ == "__main__":

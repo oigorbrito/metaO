@@ -34,6 +34,7 @@ from .mission_store import (
     MissionNotFound,
     MissionRecord,
     MissionRunContext,
+    MissionRunIntent,
 )
 from .replan import FailureClass
 from .verification import VerificationSpec
@@ -455,6 +456,42 @@ def _record_from_json(raw: str) -> MissionRecord:
         raise MissionStoreCorrupt("invalid mission snapshot") from exc
 
 
+def _intent_to_json(intent: MissionRunIntent) -> str:
+    attempts = MissionState(
+        intent.mission_id, MissionStatus.RUNNING, intent.attempts, (MissionStatus.RUNNING,)
+    )
+    payload = {
+        "schema_version": _SCHEMA_VERSION,
+        "mission": _encode_mission(intent.mission),
+        "run_context": _encode_run_context(intent.run_context),
+        "budget": _encode_budget(intent.budget),
+        "state": _encode_state(attempts),
+    }
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def _intent_from_row(row: tuple[Any, ...]) -> MissionRunIntent:
+    owner_id, heartbeat_at_epoch, released, raw = row
+    try:
+        payload = json.loads(raw)
+        if int(payload["schema_version"]) not in _SUPPORTED_SCHEMA_VERSIONS:
+            raise MissionStoreCorrupt("unsupported run intent schema version")
+        run_context = _decode_run_context(payload["run_context"])
+        if run_context is None:
+            raise MissionStoreCorrupt("run intent requires a run context")
+        return MissionRunIntent(
+            _decode_mission(payload["mission"]),
+            run_context,
+            str(owner_id),
+            _decode_budget(payload["budget"]),
+            _decode_state(payload["state"]).attempts,
+            float(heartbeat_at_epoch),
+            bool(released),
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        raise MissionStoreCorrupt("invalid mission run intent") from exc
+
+
 class SQLiteMissionStore:
     """File-backed SQLite implementation of MissionStorePort."""
 
@@ -486,6 +523,17 @@ class SQLiteMissionStore:
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS idx_mission_records_status ON mission_records(status)"
             )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS mission_run_intents (
+                    mission_id TEXT PRIMARY KEY,
+                    owner_id TEXT NOT NULL,
+                    heartbeat_at_epoch REAL NOT NULL,
+                    released INTEGER NOT NULL CHECK (released IN (0, 1)),
+                    intent_json TEXT NOT NULL
+                )
+                """
+            )
 
     @staticmethod
     def _validated(row: tuple[Any, ...]) -> MissionRecord:
@@ -516,6 +564,7 @@ class SQLiteMissionStore:
                     "INSERT INTO mission_records(mission_id,status,revision,schema_version,record_json) VALUES(?,?,?,?,?)",
                     (record.mission_id, record.status.value, record.revision, _SCHEMA_VERSION, raw),
                 )
+                self._delete_intent(connection, record.mission_id)
         except sqlite3.IntegrityError as exc:
             raise MissionAlreadyExists(record.mission_id) from exc
 
@@ -543,6 +592,7 @@ class SQLiteMissionStore:
                 "UPDATE mission_records SET status=?, revision=?, schema_version=?, record_json=? WHERE mission_id=?",
                 (updated.status.value, updated.revision, _SCHEMA_VERSION, raw, updated.mission_id),
             )
+            self._delete_intent(connection, updated.mission_id)
         return updated
 
     def list(self) -> tuple[MissionRecord, ...]:
@@ -551,6 +601,53 @@ class SQLiteMissionStore:
                 "SELECT mission_id,status,revision,schema_version,record_json FROM mission_records ORDER BY mission_id"
             ).fetchall()
         return tuple(self._validated(row) for row in rows)
+
+    @staticmethod
+    def _delete_intent(connection: sqlite3.Connection, mission_id: str) -> None:
+        connection.execute("DELETE FROM mission_run_intents WHERE mission_id = ?", (mission_id,))
+
+    def begin_run(self, intent: MissionRunIntent) -> None:
+        raw = _intent_to_json(intent)
+        try:
+            with closing(self._connect()) as connection, connection:
+                connection.execute(
+                    "INSERT INTO mission_run_intents(mission_id,owner_id,heartbeat_at_epoch,released,intent_json) VALUES(?,?,?,?,?)",
+                    (intent.mission_id, intent.owner_id, intent.heartbeat_at_epoch, intent.released, raw),
+                )
+        except sqlite3.IntegrityError as exc:
+            raise MissionAlreadyExists(intent.mission_id) from exc
+
+    def get_run_intent(self, mission_id: str) -> MissionRunIntent | None:
+        with closing(self._connect()) as connection, connection:
+            row = connection.execute(
+                "SELECT owner_id,heartbeat_at_epoch,released,intent_json FROM mission_run_intents WHERE mission_id = ?",
+                (mission_id,),
+            ).fetchone()
+        return None if row is None else _intent_from_row(row)
+
+    def update_run_intent(self, intent: MissionRunIntent) -> bool:
+        raw = _intent_to_json(intent)
+        with closing(self._connect()) as connection, connection:
+            cursor = connection.execute(
+                "UPDATE mission_run_intents SET heartbeat_at_epoch=?, released=?, intent_json=? WHERE mission_id=? AND owner_id=?",
+                (intent.heartbeat_at_epoch, intent.released, raw, intent.mission_id, intent.owner_id),
+            )
+        return cursor.rowcount == 1
+
+    def heartbeat_run(self, mission_id: str, owner_id: str, *, now_epoch: float) -> bool:
+        with closing(self._connect()) as connection, connection:
+            cursor = connection.execute(
+                "UPDATE mission_run_intents SET heartbeat_at_epoch=? WHERE mission_id=? AND owner_id=?",
+                (now_epoch, mission_id, owner_id),
+            )
+        return cursor.rowcount == 1
+
+    def discard_run(self, mission_id: str, owner_id: str) -> None:
+        with closing(self._connect()) as connection, connection:
+            connection.execute(
+                "DELETE FROM mission_run_intents WHERE mission_id=? AND owner_id=?",
+                (mission_id, owner_id),
+            )
 
 
 __all__ = ["MissionStoreCorrupt", "SQLiteMissionStore"]
